@@ -291,6 +291,14 @@ export class Provider {
   // department analytics.
   @Prop({ type: [String], default: [] })
   departments?: string[];
+
+  /** Super Admin configurable commission % (0-100); unset falls back to SystemSettings default. */
+  @Prop({ min: 0, max: 100 })
+  platformFeePercent?: number;
+
+  /** Diagnostic centres only: shows the in-house consulting doctor split table on Billing when true. */
+  @Prop({ default: false })
+  inHouseDoctorsEnabled?: boolean;
 }
 
 export const ProviderSchema = SchemaFactory.createForClass(Provider);

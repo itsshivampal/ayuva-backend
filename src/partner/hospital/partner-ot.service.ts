@@ -49,6 +49,7 @@ import {
   timeGate,
 } from './ot-rules';
 import { dateStart, dayKey, dayStart, wallClock } from './clock';
+import { PartnerDocumentsService } from '../documents/partner-documents.service';
 
 const MIN = 60 * 1000;
 /** Cases that still hold their room and team. */
@@ -101,6 +102,7 @@ export class PartnerOtService {
     private readonly memberModel: Model<PartnerMemberDocument>,
     @InjectModel(PartnerAdmission.name)
     private readonly admissionModel: Model<AdmissionDocument>,
+    private readonly documents: PartnerDocumentsService,
     private readonly audit: AuditLogService,
   ) {}
 
@@ -192,6 +194,27 @@ export class PartnerOtService {
       rooms: await this.rooms(actor),
       cases: cases.map((c) => this.toResponse(c)),
     };
+  }
+
+  /** Daily OT surgical schedule list as a branded PDF. */
+  async listPdf(actor: PartnerActor, q: OtCasesQueryDto) {
+    const data = await this.list(actor, q);
+    const dateLabel = q.from.slice(0, 10);
+    const buffer = this.documents.otListPdf(
+      dateLabel,
+      data.cases.map((c) => ({
+        time: `${hhmm(new Date(c.start))}–${hhmm(new Date(c.end))}`,
+        roomName: c.roomName,
+        procedure: c.procedure,
+        patientName: c.patientName,
+        surgeonName: c.surgeon.name,
+        anaesthetistName: c.anaesthetist?.name ?? '—',
+        status: c.status.replace('_', ' '),
+      })),
+      actor.provider,
+      await this.documents.brand(actor.provider),
+    );
+    return { buffer, fileName: `OT Schedule ${dateLabel}.pdf` };
   }
 
   async get(actor: PartnerActor, id: string) {

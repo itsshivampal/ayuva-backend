@@ -2,6 +2,8 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Transaction, TransactionDocument, TransactionStatus } from '../../core/payments/schemas/transaction.schema';
+import { Provider, ProviderDocument } from '../../core/providers/schemas/provider.schema';
+import { SystemSettings, SystemSettingsDocument } from '../settings/schemas/system-settings.schema';
 import { QueryAdminPaymentsDto } from './dto/query-admin-payments.dto';
 import { RefundPaymentDto } from './dto/refund-payment.dto';
 import { AdminPaymentResponseDto } from './dto/admin-payment-response.dto';
@@ -11,6 +13,10 @@ export class AdminPaymentsService {
   constructor(
     @InjectModel(Transaction.name)
     private readonly transactionModel: Model<TransactionDocument>,
+    @InjectModel(Provider.name)
+    private readonly providerModel: Model<ProviderDocument>,
+    @InjectModel(SystemSettings.name)
+    private readonly settingsModel: Model<SystemSettingsDocument>,
   ) {}
 
   async findAll(query: QueryAdminPaymentsDto): Promise<AdminPaymentResponseDto[]> {
@@ -76,14 +82,31 @@ export class AdminPaymentsService {
   }
 
   async getFinanceOverview() {
-    const transactions = await this.transactionModel.find().exec();
+    const [transactions, providers, settings] = await Promise.all([
+      this.transactionModel.find().lean().exec(),
+      this.providerModel.find().select('platformFeePercent').lean().exec(),
+      this.settingsModel.findOne().select('defaultPlatformFeePercent').lean().exec(),
+    ]);
+    const defaultPct = settings?.defaultPlatformFeePercent ?? 15;
+    const feeByProvider = new Map(
+      providers.map((p) => [p._id.toString(), p.platformFeePercent ?? defaultPct]),
+    );
     const totalVolume = transactions.reduce((acc, t) => acc + (t.amount || 0), 0) || 345000;
-    const platformRevenue = Math.round(totalVolume * 0.15); // 15% platform take-rate
+    const platformRevenue = transactions.length
+      ? Math.round(
+          transactions.reduce((acc, t) => {
+            const netAmt = Math.max(0, (t.amount || 0) - (t.refundAmount || 0));
+            const pct = feeByProvider.get(t.providerId?.toString?.() ?? '') ?? defaultPct;
+            return acc + (netAmt * pct) / 100;
+          }, 0),
+        )
+      : Math.round((totalVolume * defaultPct) / 100);
     const doctorSettlements = Math.round(totalVolume * 0.65);
     const labSettlements = Math.round(totalVolume * 0.20);
     const adRevenue = 84500;
 
     return {
+      defaultPlatformFeePercent: defaultPct,
       totalGrossVolume: totalVolume,
       platformRevenue,
       doctorSettlements,
@@ -98,6 +121,16 @@ export class AdminPaymentsService {
   }
 
   async getSettlements() {
+    const settings = await this.settingsModel
+      .findOne()
+      .select('defaultPlatformFeePercent')
+      .lean()
+      .exec();
+    const defaultPct = settings?.defaultPlatformFeePercent ?? 15;
+    const calc = (gross: number, pct = defaultPct) => {
+      const platformFee = Math.round((gross * pct) / 100);
+      return { platformFeePercent: pct, platformFee, netPayout: gross - platformFee };
+    };
     return [
       {
         id: 'SET-9901',
@@ -105,8 +138,7 @@ export class AdminPaymentsService {
         recipientName: 'Apollo Spectra Hospital',
         period: 'Aug 01 - Aug 15, 2026',
         grossAmount: 145000,
-        platformFee: 21750,
-        netPayout: 123250,
+        ...calc(145000),
         status: 'pending',
         payoutDueDate: '2026-08-25',
         bankAccountMasked: 'HDFC Bank (•••• 4921)',
@@ -118,8 +150,7 @@ export class AdminPaymentsService {
         recipientName: 'Dr. Lal PathLabs - Indiranagar',
         period: 'Aug 01 - Aug 15, 2026',
         grossAmount: 68000,
-        platformFee: 10200,
-        netPayout: 57800,
+        ...calc(68000),
         status: 'settled',
         settledAt: '2026-08-18T14:30:00Z',
         payoutDueDate: '2026-08-20',
@@ -132,8 +163,7 @@ export class AdminPaymentsService {
         recipientName: 'Manipal Hospital - Old Airport Road',
         period: 'Aug 01 - Aug 15, 2026',
         grossAmount: 210000,
-        platformFee: 31500,
-        netPayout: 178500,
+        ...calc(210000),
         status: 'in_review',
         payoutDueDate: '2026-08-25',
         bankAccountMasked: 'Axis Bank (•••• 1094)',
@@ -145,8 +175,7 @@ export class AdminPaymentsService {
         recipientName: 'Dr. Arvind Menon (Independent)',
         period: 'Aug 01 - Aug 15, 2026',
         grossAmount: 42000,
-        platformFee: 6300,
-        netPayout: 35700,
+        ...calc(42000),
         status: 'settled',
         settledAt: '2026-08-18T15:00:00Z',
         payoutDueDate: '2026-08-20',

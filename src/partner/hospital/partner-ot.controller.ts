@@ -7,8 +7,11 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { sendPdf } from './send-pdf';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -73,6 +76,17 @@ export class PartnerOtController {
   })
   cases(@PartnerCtx() a: PartnerActor, @Query() q: OtCasesQueryDto) {
     return this.ot.list(a, q);
+  }
+
+  @Get('list.pdf')
+  @RequirePerm(Perm.OT_VIEW)
+  @ApiOperation({ summary: 'Daily OT surgical schedule PDF' })
+  async listPdf(
+    @PartnerCtx() a: PartnerActor,
+    @Query() q: OtCasesQueryDto,
+    @Res() res: Response,
+  ) {
+    sendPdf(res, await this.ot.listPdf(a, q));
   }
 
   @Get('availability')

@@ -69,10 +69,10 @@ export class Dispense {
   @Prop({
     type: SchemaTypes.ObjectId,
     ref: 'Prescription',
-    required: true,
     index: true,
+    sparse: true,
   })
-  prescriptionId: Types.ObjectId;
+  prescriptionId?: Types.ObjectId;
 
   @Prop({ required: true }) rxNumber: string;
 

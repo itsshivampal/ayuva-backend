@@ -327,6 +327,10 @@ import {
 import { PatientMedicinesService } from './clinical/patient-medicines.service';
 import { TelemetryIngestGateway } from './hospital/telemetry-ingest.gateway';
 import { PartnerLiveGateway } from './live/partner-live.gateway';
+import {
+  SystemSettings,
+  SystemSettingsSchema,
+} from '../admin/settings/schemas/system-settings.schema';
 
 /**
  * Partner Portal API (Product Journey §2, wireframes P01–P06) plus the
@@ -409,6 +413,7 @@ import { PartnerLiveGateway } from './live/partner-live.gateway';
       { name: EmergencyContact.name, schema: EmergencyContactSchema },
       { name: PartnerMedicineUse.name, schema: PartnerMedicineUseSchema },
       { name: PartnerConsent.name, schema: PartnerConsentSchema },
+      { name: SystemSettings.name, schema: SystemSettingsSchema },
     ]),
   ],
   controllers: [

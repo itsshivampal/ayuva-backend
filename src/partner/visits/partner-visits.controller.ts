@@ -104,6 +104,17 @@ export class PartnerVisitsController {
   ) {
     sendPdf(res, await this.visits.visitFilePdf(a, id));
   }
+
+  @Get(':id/token.pdf')
+  @RequirePerm(Perm.APPOINTMENTS_VIEW)
+  @ApiOperation({ summary: 'OPD Token & Walk-In Registration Slip' })
+  async tokenPdf(
+    @PartnerCtx() a: PartnerActor,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    sendPdf(res, await this.visits.tokenSlipPdf(a, id));
+  }
 }
 
 /** Readings taken at the patient's visits, for their app. */

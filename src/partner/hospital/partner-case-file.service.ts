@@ -273,10 +273,15 @@ export class PartnerCaseFileService {
         .exec(),
       this.useModel.find({ admissionId: a._id }).sort({ at: -1 }).exec(),
     ]);
-    const rx = await this.rxModel
-      .find({ _id: { $in: dispenses.map((d) => d.prescriptionId) } })
-      .select('items')
-      .exec();
+    const rxIds = dispenses
+      .map((d) => d.prescriptionId)
+      .filter((id): id is Types.ObjectId => !!id);
+    const rx = rxIds.length
+      ? await this.rxModel
+          .find({ _id: { $in: rxIds } })
+          .select('items')
+          .exec()
+      : [];
     const itemsOf = new Map(rx.map((r) => [r.id as string, r.items]));
     const batch = (batchNo: string, expiry?: Date) => ({
       batchNo,
@@ -286,7 +291,9 @@ export class PartnerCaseFileService {
       d.lines
         .filter((l) => l.quantity > 0)
         .map((l) => {
-          const item = itemsOf.get(d.prescriptionId.toString())?.[l.rxIndex];
+          const item = d.prescriptionId
+            ? itemsOf.get(d.prescriptionId.toString())?.[l.rxIndex]
+            : undefined;
           return {
             source: 'pharmacy',
             name: l.itemName ?? l.medicine,

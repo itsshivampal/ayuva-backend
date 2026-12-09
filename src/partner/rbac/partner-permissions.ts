@@ -150,6 +150,7 @@ const MATRIX: Record<OrgType, Record<StaffRole, Perm[]>> = {
       P.REFERRALS_VIEW,
       P.REFERRALS_MANAGE,
       P.IMAGING_VIEW,
+      P.BILLING_VIEW,
       P.STAFF_VIEW,
     ],
     [StaffRole.NURSE]: [

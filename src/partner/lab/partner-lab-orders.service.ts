@@ -58,6 +58,34 @@ import {
 import { LabResult, LabResultDocument } from './schemas/lab-result.schema';
 import { LabCatalogItemDocument } from './schemas/lab-catalog-item.schema';
 import { PartnerLabCatalogService } from './partner-lab-catalog.service';
+
+export function computeLabOrderTotals(
+  subtotal: number,
+  discountType?: 'amount' | 'percent',
+  discountValue = 0,
+  gstPct = 0,
+) {
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const sub = round2(Math.max(0, subtotal));
+  const rawDisc = Math.max(0, discountValue || 0);
+  const disc =
+    discountType === 'percent'
+      ? round2((sub * Math.min(100, rawDisc)) / 100)
+      : round2(Math.min(sub, rawDisc));
+  const taxable = Math.max(0, round2(sub - disc));
+  const gstRate = Math.min(40, Math.max(0, gstPct || 0));
+  const gstAmount = round2((taxable * gstRate) / 100);
+  const total = round2(taxable + gstAmount);
+  return {
+    subtotal: sub,
+    discountType: discountType ?? (rawDisc > 0 ? 'amount' : undefined),
+    discountValue: rawDisc,
+    discountAmount: disc,
+    gstPct: gstRate,
+    gstAmount,
+    total,
+  };
+}
 import { PartnerLabInventoryService } from './partner-lab-inventory.service';
 import { PartnerColdChainService } from './partner-cold-chain.service';
 import {
@@ -249,6 +277,13 @@ export class PartnerLabOrdersService {
       : undefined;
     const now = new Date();
     const maxTat = Math.max(...items.map((i) => i.tatHours ?? 24), 0);
+    const subtotal = items.reduce((s, i) => s + i.price, 0);
+    const pricing = computeLabOrderTotals(
+      subtotal,
+      dto.discountType ?? dto.payment?.discountType,
+      dto.discountValue ?? dto.payment?.discountValue ?? 0,
+      dto.gstPct ?? dto.payment?.gstPct ?? 0,
+    );
     const order = await this.orderModel.create({
       orderNo: await this.newOrderNo(now),
       providerId: actor.provider._id,
@@ -263,7 +298,7 @@ export class PartnerLabOrdersService {
         sampleType: i.sampleType,
         tatHours: i.tatHours,
       })),
-      total: items.reduce((s, i) => s + i.price, 0),
+      ...pricing,
       source: origin
         ? 'referral'
         : dto.appointmentId
@@ -1107,6 +1142,62 @@ export class PartnerLabOrdersService {
     return { added, skipped, order: this.toResponse(order) };
   }
 
+  /** Uploads or replaces a Referring Doctor's Rx (PDF or image) on a lab order. */
+  async attachRx(
+    actor: PartnerActor,
+    id: string,
+    file: Express.Multer.File | undefined,
+  ) {
+    const order = await this.load(actor, id);
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('Choose a prescription PDF or image file');
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      throw new BadRequestException('Prescription file must be under 10 MB');
+    }
+    const buf = file.buffer;
+    let mime: string | null = null;
+    if (buf.subarray(0, 5).toString('latin1') === '%PDF-') mime = 'application/pdf';
+    else if (buf.length > 8 && buf.readUInt32BE(0) === 0x89504e47) mime = 'image/png';
+    else if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
+      mime = 'image/jpeg';
+    else if (
+      buf.subarray(0, 4).toString('latin1') === 'RIFF' &&
+      buf.subarray(8, 12).toString('latin1') === 'WEBP'
+    )
+      mime = 'image/webp';
+    if (!mime) {
+      throw new BadRequestException('Only PDF, JPEG, PNG, or WEBP prescription files are supported');
+    }
+    const fileRef = await this.storage.upload(
+      buf,
+      file.originalname,
+      `lab-rx-${actor.provider.id}`,
+    );
+    order.referringRxRef = fileRef;
+    order.referringRxName = file.originalname;
+    order.referringRxMime = mime;
+    await order.save();
+    await this.record(actor, order, {
+      change: 'referring_rx_attached',
+      file: file.originalname,
+    });
+    return this.toResponse(order);
+  }
+
+  /** Reads the uploaded Referring Doctor's Rx for an order. */
+  async getRx(actor: PartnerActor, id: string) {
+    const order = await this.load(actor, id);
+    if (!order.referringRxRef) {
+      throw new NotFoundException('No referring prescription attached to this order');
+    }
+    return {
+      buffer: await this.storage.read(order.referringRxRef),
+      fileName: order.referringRxName ?? `Referring-Rx-${order.orderNo}`,
+      mimeType: order.referringRxMime ?? 'application/octet-stream',
+    };
+  }
+
   /** The centre itself, or the organisation that referred the patient, may open a study. */
   async readImaging(actor: PartnerActor, id: string, fileId: string) {
     if (!Types.ObjectId.isValid(id))
@@ -1396,7 +1487,14 @@ export class PartnerLabOrdersService {
         sampleType: i.sampleType ?? null,
         tatHours: i.tatHours,
       })),
+      subtotal: o.subtotal ?? o.items.reduce((s, i) => s + i.price, 0),
+      discountType: o.discountType ?? null,
+      discountValue: o.discountValue ?? 0,
+      discountAmount: o.discountAmount ?? 0,
+      gstPct: o.gstPct ?? 0,
+      gstAmount: o.gstAmount ?? 0,
       total: o.total,
+      referringRxName: o.referringRxName ?? null,
       source: o.source,
       appointmentId: o.appointmentId?.toString() ?? null,
       referralId: o.referralId?.toString() ?? null,

@@ -10,6 +10,7 @@ export enum DeskPaymentMethod {
   CHEQUE = 'cheque',
   INSURANCE = 'insurance',
   CORPORATE = 'corporate',
+  AYUVA_CARE_PAY = 'ayuva_care_pay',
 }
 
 /** Shares an insurer or employer pays later, rather than money taken at the desk. */
@@ -50,6 +51,7 @@ export class BillRefund {
   @Prop({ required: true, trim: true }) reason: string;
   @Prop({ required: true }) at: Date;
   @Prop() byName?: string;
+  @Prop({ default: 'original' }) destination?: string;
 }
 export const BillRefundSchema = SchemaFactory.createForClass(BillRefund);
 
@@ -64,6 +66,14 @@ export type BillPaymentDocument = HydratedDocument<PartnerBillPayment>;
 export class PartnerBillPayment {
   @Prop({ required: true, unique: true })
   receiptNo: string;
+
+  /** Sequential tax-invoice number per organisation (INV-0001). */
+  @Prop({ index: true, sparse: true })
+  invoiceNo?: string;
+
+  /** Treating doctor attributed to this fee (for solo clinic / doctor earnings split). */
+  @Prop({ type: SchemaTypes.ObjectId, ref: 'PartnerMember', index: true, sparse: true })
+  memberId?: Types.ObjectId;
 
   @Prop({
     type: SchemaTypes.ObjectId,

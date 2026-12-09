@@ -59,6 +59,7 @@ import {
   StockMovesQueryDto,
   StockSearchQueryDto,
   UpdateStockItemDto,
+  WalkInPharmacyDto,
 } from './dto/stores.dto';
 
 /** Hospital Pharmacy & Medication Management. */
@@ -125,6 +126,13 @@ export class PartnerPharmacyController {
     sendPdf(res, await this.sales.billPdf(a, id));
   }
 
+  @Post('walk-in')
+  @RequirePerm(Perm.PHARMACY_DISPENSE)
+  @ApiOperation({ summary: 'Dispense and bill walk-in / OTC medicines directly from stock' })
+  walkIn(@PartnerCtx() a: PartnerActor, @Body() dto: WalkInPharmacyDto) {
+    return this.sales.walkInBill(a, dto);
+  }
+
   @Get('register')
   @RequirePerm(Perm.PHARMACY_DISPENSE)
   @ApiOperation({ summary: 'Controlled drugs register (Schedule H1 and X)' })
@@ -140,6 +148,13 @@ export class PartnerPharmacyController {
     @Res() res: Response,
   ) {
     sendPdf(res, await this.sales.registerPdf(a, q));
+  }
+
+  @Get('ledger.pdf')
+  @RequirePerm(Perm.PHARMACY_STOCK)
+  @ApiOperation({ summary: 'Pharmacy Stock & Expiry Ledger PDF' })
+  async ledgerPdf(@PartnerCtx() a: PartnerActor, @Res() res: Response) {
+    sendPdf(res, await this.stock.stockLedgerPdf(a, StoreKind.PHARMACY));
   }
 
   @Get('items')

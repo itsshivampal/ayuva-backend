@@ -33,7 +33,14 @@ export const OT_ROOM_TYPES = [
   'neuro',
   'obstetric',
   'ophthalmic',
+  'ent',
+  'urology',
+  'cath_lab_endoscopy',
+  'oncology',
+  'plastic_reconstructive',
+  'emergency_septic',
   'minor',
+  'other',
 ] as const;
 
 export class CreateOtRoomDto {

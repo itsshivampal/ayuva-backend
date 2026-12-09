@@ -1,4 +1,5 @@
 import type { BillPaymentDocument } from '../hospital/schemas/bill-payment.schema';
+import type { TransactionDocument } from '../../core/payments/schemas/transaction.schema';
 import type { InsuranceClaimDocument } from '../hospital/schemas/insurance-claim.schema';
 import type { CaseEntryDocument } from '../hospital/schemas/case-file.schema';
 import type { DispenseDocument } from '../hospital/schemas/dispense.schema';
@@ -219,6 +220,7 @@ export class PartnerDocumentsService {
     brand?: DocBrand,
     /** A draft's prescriber pad (signed slips carry their own copy). */
     draftPad?: { qualifications?: string; line?: string },
+    sketches?: ConsultationNoteDocument['sketches'],
   ): Buffer {
     const draft = rx.status === PrescriptionStatus.DRAFT;
     const qualifications = rx.doctorQualifications ?? draftPad?.qualifications;
@@ -293,6 +295,32 @@ export class PartnerDocumentsService {
     if (rx.advice) pdf.heading('Advice').text(rx.advice);
     if (rx.followUpDate)
       pdf.heading('Follow-up').text(`Review on ${fmtDate(rx.followUpDate)}`);
+    if (sketches?.length) {
+      pdf.heading('Body sketch');
+      pdf.drawings(
+        sketches.map((k, i) => {
+          const t = SKETCH_TEMPLATES.find((x) => x.id === k.template);
+          return {
+            caption: k.caption || `${t?.label ?? 'Sketch'} (${i + 1})`,
+            paths: [
+              ...(t?.lines ?? []).map((l) => ({
+                ...l,
+                color: OUTLINE,
+                width: 1.4,
+              })),
+              ...k.strokes.map((st) => ({
+                points: st.p,
+                color: hexRgb(st.c),
+                width: st.w,
+              })),
+            ],
+            labels: t?.labels ?? [],
+          };
+        }),
+        SKETCH_W,
+        SKETCH_H,
+      );
+    }
     if (!draft) {
       pdf.signature(
         [
@@ -512,7 +540,7 @@ export class PartnerDocumentsService {
       { label: 'Your scan in pictures', right: order.orderNo },
     ).heading(order.items.map((i) => i.name).join(', '), 11);
     for (const i of images) pdf.image(i.jpeg, i.patientNote || i.caption);
-    return pdf
+    return this.foot(pdf, provider)
       .footer('To help you understand your report. Talk to your doctor about it.')
       .build();
   }
@@ -641,7 +669,7 @@ export class PartnerDocumentsService {
       ],
       brand?.signature,
     );
-    return pdf
+    return this.foot(pdf, provider)
       .footer('Issued by the treating hospital via Ayuva Partner Portal.')
       .build();
   }
@@ -654,17 +682,22 @@ export class PartnerDocumentsService {
   ): Buffer {
     const rs = (n = 0) => `Rs. ${n.toFixed(2)}`;
     const how = (m: string) =>
-      m === 'upi' ? 'UPI' : m.replace('_', ' ').replace(/^./, (c) => c.toUpperCase());
+      m === 'upi'
+        ? 'UPI'
+        : m === 'ayuva_care_pay'
+          ? 'AYUVA Care Pay'
+          : m.replace('_', ' ').replace(/^./, (c) => c.toUpperCase());
+    const docRef = p.invoiceNo ? `${p.invoiceNo} / ${p.receiptNo}` : p.receiptNo;
     const pdf = this.head(
-      new PdfBuilder({ title: `Receipt ${p.receiptNo}` }),
+      new PdfBuilder({ title: `Receipt ${docRef}` }),
       provider,
       brand,
-      { label: p.refunds?.length ? 'Refund voucher' : 'Receipt', right: p.receiptNo },
+      { label: p.refunds?.length ? 'Refund voucher' : 'Receipt', right: docRef },
     ).keyValues(
       [
         ['Patient', p.patientName],
         ['Date', fmtDateTime(p.receivedAt)],
-        ['For', p.description ?? 'Hospital bill'],
+        ['For', p.description ?? 'Consultation / Hospital bill'],
         ['Received by', p.recordedByName ?? '—'],
       ],
       2,
@@ -716,6 +749,68 @@ export class PartnerDocumentsService {
       .build();
   }
 
+  /** An online AYUVA payment receipt or refund voucher. */
+  onlineReceiptPdf(
+    tx: TransactionDocument,
+    patientName: string,
+    receiptNo: string,
+    provider: ProviderDocument,
+    brand?: DocBrand,
+  ): Buffer {
+    const rs = (n = 0) => `Rs. ${n.toFixed(2)}`;
+    const refunded = tx.refundAmount ?? 0;
+    const pdf = this.head(
+      new PdfBuilder({ title: `${refunded ? 'Refund voucher' : 'Receipt'} ${receiptNo}` }),
+      provider,
+      brand,
+      { label: refunded ? 'Refund voucher' : 'Receipt', right: receiptNo },
+    ).keyValues(
+      [
+        ['Patient', patientName],
+        ['Date', fmtDateTime(tx.paidAt ?? tx.createdAt)],
+        ['Method', (tx.paymentMethod ?? 'Online').toUpperCase()],
+        ['Status', tx.status.replace(/_/g, ' ')],
+      ],
+      2,
+    );
+    if (refunded > 0) {
+      const meta = (tx.metadata ?? {}) as Record<string, string>;
+      pdf.heading('Refund details').table(
+        [
+          { header: 'Refund no.', width: 0.25 },
+          { header: 'Date', width: 0.25 },
+          { header: 'Destination', width: 0.16 },
+          { header: 'Reason', width: 0.18 },
+          { header: 'Amount', width: 0.16, align: 'right' },
+        ],
+        [
+          [
+            meta.refundNo ?? `RFD-${receiptNo}`,
+            fmtDateTime(tx.refundedAt ?? new Date()),
+            meta.refundDestination === 'wallet' ? 'AYUVA Wallet' : 'Original source',
+            tx.refundReason ?? '—',
+            rs(refunded),
+          ],
+        ],
+      );
+    }
+    pdf.keyValues(
+      [
+        ['Total paid', rs(tx.amount)],
+        ...(refunded > 0
+          ? ([
+              ['Refunded', rs(refunded)],
+              ['Kept', rs(Math.max(0, tx.amount - refunded))],
+            ] as [string, string][])
+          : []),
+      ],
+      3,
+    );
+    return this.foot(pdf, provider)
+      .footer('Issued via Ayuva Partner Portal.')
+      .build();
+  }
+
   /** One verified result from the hospital's own lab. */
   sampleReportPdf(
     s: LisSampleDocument,
@@ -758,7 +853,7 @@ export class PartnerDocumentsService {
     provider: ProviderDocument,
     brand?: DocBrand,
   ): Buffer {
-    return this.head(
+    const pdf = this.head(
       new PdfBuilder({ title: `Handover ${ward}` }),
       provider,
       brand,
@@ -775,7 +870,8 @@ export class PartnerDocumentsService {
         rows,
       )
       .signature(['Handed over by'])
-      .signature(['Taken over by'])
+      .signature(['Taken over by']);
+    return this.foot(pdf, provider)
       .footer(`Printed by ${by}. Destroy after the shift.`)
       .build();
   }
@@ -856,7 +952,9 @@ export class PartnerDocumentsService {
       ],
       brand?.signature,
     );
-    return pdf.footer('Issued via Ayuva Partner Portal.').build();
+    return this.foot(pdf, provider)
+      .footer('Issued via Ayuva Partner Portal.')
+      .build();
   }
 
   /** First page of the packet sent to an insurer. */
@@ -890,7 +988,9 @@ export class PartnerDocumentsService {
       )
       .heading('Enclosed');
     enclosed.forEach((name, i) => pdf.text(`${i + 1}. ${name}`));
-    return pdf.footer('Confidential. For the insurer only.').build();
+    return this.foot(pdf, provider)
+      .footer('Confidential. For the insurer only.')
+      .build();
   }
 
   /** Signed consultation notes and ward rounds, oldest first. */
@@ -935,7 +1035,9 @@ export class PartnerDocumentsService {
       });
       pdf.text(r.text, { gapAfter: 8 });
     }
-    return pdf.footer('Confidential medical record.').build();
+    return this.foot(pdf, provider)
+      .footer('Confidential medical record.')
+      .build();
   }
 
   /** A pharmacy hand-over as an itemised bill. MRP includes GST. */
@@ -1004,7 +1106,7 @@ export class PartnerDocumentsService {
         ],
         2,
       );
-    return pdf
+    return this.foot(pdf, provider)
       .footer('Issued by the hospital pharmacy via Ayuva Partner Portal.')
       .build();
   }
@@ -1018,13 +1120,19 @@ export class PartnerDocumentsService {
   ): Buffer {
     const rs = (n = 0) => `Rs. ${n.toFixed(2)}`;
     const paid = o.payment?.status === 'paid';
-    const method = { upi: 'UPI' }[o.payment?.method ?? ''] ?? o.payment?.method;
-    return this.head(
+    const methodMap: Record<string, string> = {
+      upi: 'UPI',
+      ayuva_care_pay: 'AYUVA Care Pay',
+    };
+    const method =
+      methodMap[o.payment?.method ?? ''] ?? o.payment?.method;
+    const subtotal = o.subtotal || o.items.reduce((s, i) => s + i.price, 0);
+    const pdf = this.head(
       new PdfBuilder({ title: `Bill ${o.orderNo}` }),
       provider,
       brand,
       {
-        label: paid ? 'Receipt' : 'Bill',
+        label: paid ? 'Tax Receipt' : 'Bill',
         right: o.payment?.receiptNo ?? o.orderNo,
       },
     )
@@ -1053,7 +1161,19 @@ export class PartnerDocumentsService {
         ],
         o.items.map((i) => [i.name, i.code, rs(i.price)]),
       )
-      .keyValues([['Total', rs(o.total)]], 2)
+      .keyValues(
+        [
+          ['Subtotal', rs(subtotal)],
+          ...((o.discountAmount ?? 0) > 0
+            ? ([['Discount', `-${rs(o.discountAmount)}`]] as [string, string][])
+            : []),
+          ...((o.gstAmount ?? 0) > 0
+            ? ([[`GST (${o.gstPct ?? 0}%)`, rs(o.gstAmount)]] as [string, string][])
+            : []),
+          ['Total', rs(o.total)],
+        ],
+        2,
+      )
       .space(14)
       .hr()
       .space(10)
@@ -1062,7 +1182,8 @@ export class PartnerDocumentsService {
         o.patientName,
         'Show this at the collection counter.',
         ...(o.dueAt ? [`Report expected by ${fmtDateTime(o.dueAt)}`] : []),
-      ])
+      ]);
+    return this.foot(pdf, provider)
       .footer('Issued via Ayuva Partner Portal.')
       .build();
   }
@@ -1112,7 +1233,158 @@ export class PartnerDocumentsService {
           r.byName,
         ]),
       );
-    return pdf.footer('Controlled drugs register.').build();
+    return this.foot(pdf, provider)
+      .footer('Controlled drugs register.')
+      .build();
+  }
+
+  /** OPD Token & Walk-In Registration Slip. */
+  opdTokenPdf(
+    t: {
+      tokenNo: number | null;
+      hospitalNo: string | null;
+      patientName: string;
+      doctorName: string | null;
+      department: string | null;
+      date: string;
+      time: string;
+      visitType: string;
+      fee: number | null;
+      paymentStatus: string;
+      receiptNo: string | null;
+    },
+    provider: ProviderDocument,
+    brand?: DocBrand,
+  ): Buffer {
+    const tokenStr =
+      t.tokenNo != null ? `#${String(t.tokenNo).padStart(2, '0')}` : '—';
+    const pdf = this.head(
+      new PdfBuilder({ title: `OPD Token ${tokenStr}` }),
+      provider,
+      brand,
+      { label: 'OPD Token & Registration Slip', right: `Token ${tokenStr}` },
+    ).keyValues(
+      [
+        ['Token no.', tokenStr],
+        ['Hospital / UHID', t.hospitalNo ?? '—'],
+        ['Patient', t.patientName],
+        ['Doctor', t.doctorName ?? '—'],
+        ['Department', t.department ?? 'OPD'],
+        ['Scheduled', `${t.date} ${t.time}`.trim()],
+        [
+          'Visit type',
+          t.visitType === 'follow_up' ? '7-Day Free Follow-Up' : 'New Consultation',
+        ],
+        [
+          'Fee & Payment',
+          t.fee === 0
+            ? 'Rs. 0 (Free Follow-Up)'
+            : `${t.fee != null ? `Rs. ${t.fee}` : '—'} · ${t.paymentStatus}${t.receiptNo ? ` (${t.receiptNo})` : ''}`,
+        ],
+      ],
+      2,
+    );
+    return this.foot(pdf, provider)
+      .footer('Please keep this token slip handy for vitals and consultation.')
+      .build();
+  }
+
+  /** Daily Operation Theatre surgical schedule list. */
+  otListPdf(
+    dateLabel: string,
+    cases: {
+      time: string;
+      roomName: string;
+      procedure: string;
+      patientName: string;
+      surgeonName: string;
+      anaesthetistName: string;
+      status: string;
+    }[],
+    provider: ProviderDocument,
+    brand?: DocBrand,
+  ): Buffer {
+    const pdf = this.head(
+      new PdfBuilder({ title: `OT Schedule ${dateLabel}` }),
+      provider,
+      brand,
+      { label: 'Daily OT Surgical Schedule', right: dateLabel },
+    );
+    if (cases.length) {
+      pdf.table(
+        [
+          { header: 'Time', width: 0.11 },
+          { header: 'Theatre', width: 0.15 },
+          { header: 'Procedure', width: 0.24 },
+          { header: 'Patient', width: 0.16 },
+          { header: 'Surgeon', width: 0.14 },
+          { header: 'Anaesthetist', width: 0.11 },
+          { header: 'Status', width: 0.09 },
+        ],
+        cases.map((c) => [
+          c.time,
+          c.roomName,
+          c.procedure,
+          c.patientName,
+          c.surgeonName,
+          c.anaesthetistName,
+          c.status,
+        ]),
+      );
+    } else {
+      pdf.text('No surgical cases scheduled for this date.');
+    }
+    return this.foot(pdf, provider)
+      .footer('OT Surgical Schedule · Confidential hospital document.')
+      .build();
+  }
+
+  /** Pharmacy / Central Supply Stock & Expiry Ledger. */
+  stockLedgerPdf(
+    storeTitle: string,
+    rows: {
+      name: string;
+      batchNo: string;
+      expiry: string;
+      state: string;
+      quantity: number;
+      unit: string;
+      mrp: string;
+    }[],
+    provider: ProviderDocument,
+    brand?: DocBrand,
+  ): Buffer {
+    const pdf = this.head(
+      new PdfBuilder({ title: `${storeTitle} Stock & Expiry Ledger` }),
+      provider,
+      brand,
+      { label: `${storeTitle} Stock & Expiry Ledger`, right: fmtDate(new Date()) },
+    );
+    if (rows.length) {
+      pdf.table(
+        [
+          { header: 'Item', width: 0.28 },
+          { header: 'Batch', width: 0.16 },
+          { header: 'Expiry', width: 0.12 },
+          { header: 'Status', width: 0.14 },
+          { header: 'Qty', width: 0.14, align: 'right' },
+          { header: 'MRP', width: 0.16, align: 'right' },
+        ],
+        rows.map((r) => [
+          r.name,
+          r.batchNo,
+          r.expiry,
+          r.state,
+          `${r.quantity} ${r.unit}`,
+          r.mrp,
+        ]),
+      );
+    } else {
+      pdf.text('No stock batches recorded.');
+    }
+    return this.foot(pdf, provider)
+      .footer('Issued via Ayuva Partner Portal.')
+      .build();
   }
 
   /** One outpatient visit on paper: who, vitals, complaint, and the doctor's note once signed. */
@@ -1387,6 +1659,10 @@ export class PartnerDocumentsService {
       payments: { receiptNo: string; receivedAt: Date; methods: string; total: number }[];
       paid: number;
       balance: number;
+      insurerDue?: number;
+      patientDue?: number;
+      approvedInsurance?: number;
+      unapprovedInsurance?: number;
     },
   ): Buffer {
     const final = !!a.dischargedAt;
@@ -1434,10 +1710,22 @@ export class PartnerDocumentsService {
         ['Subtotal', rs(bill.subtotal)],
         ['GST', rs(bill.tax)],
         ['Total', rs(bill.total)],
-        ['Paid', rs(bill.paid)],
+        ['Paid / Advance deposit', rs(bill.paid)],
+        ...((bill.approvedInsurance ?? 0) > 0
+          ? ([['Approved insurance', rs(bill.approvedInsurance ?? 0)]] as [string, string][])
+          : []),
+        ...((bill.insurerDue ?? 0) > 0
+          ? ([['Insurer balance due', rs(bill.insurerDue ?? 0)]] as [string, string][])
+          : []),
+        ...((bill.unapprovedInsurance ?? 0) > 0
+          ? ([['Unapproved / non-payable', rs(bill.unapprovedInsurance ?? 0)]] as [string, string][])
+          : []),
         bill.balance < 0
           ? ['In credit', rs(-bill.balance)]
-          : ['Balance due', rs(bill.balance)],
+          : [
+              bill.insurerDue ? 'Patient net balance / co-pay due' : 'Balance due',
+              rs(bill.insurerDue ? (bill.patientDue ?? bill.balance) : bill.balance),
+            ],
       ],
       1,
     );

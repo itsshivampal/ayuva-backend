@@ -81,6 +81,9 @@ export class AdminProviderResponseDto {
   @ApiPropertyOptional({ example: 50 })
   consultationFee?: number;
 
+  @ApiPropertyOptional({ example: 12 })
+  platformFeePercent?: number;
+
   @ApiProperty({ enum: ProviderStatus })
   status: ProviderStatus;
 

@@ -22,8 +22,13 @@ const trim = ({ value }: { value: unknown }) =>
 
 /** Taken at the desk. The amount is always the visit's own fee. */
 export class VisitPaymentDto {
-  @ApiProperty({ enum: ['cash', 'card', 'upi'] })
-  @IsIn([DeskPaymentMethod.CASH, DeskPaymentMethod.CARD, DeskPaymentMethod.UPI])
+  @ApiProperty({ enum: ['cash', 'card', 'upi', 'ayuva_care_pay'] })
+  @IsIn([
+    DeskPaymentMethod.CASH,
+    DeskPaymentMethod.CARD,
+    DeskPaymentMethod.UPI,
+    DeskPaymentMethod.AYUVA_CARE_PAY,
+  ])
   method: DeskPaymentMethod;
 
   @ApiPropertyOptional()

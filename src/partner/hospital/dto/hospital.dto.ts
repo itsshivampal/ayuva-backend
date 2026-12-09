@@ -514,10 +514,14 @@ export class ClaimReplyDto {
 
 export class RefundDto {
   @ApiProperty() @IsNumber() @Min(0.01) amount: number;
-  @ApiProperty({ enum: ['cash', 'card', 'upi', 'bank_transfer'] })
-  @IsIn(['cash', 'card', 'upi', 'bank_transfer'])
+  @ApiProperty({ enum: ['cash', 'card', 'upi', 'bank_transfer', 'ayuva_care_pay'] })
+  @IsIn(['cash', 'card', 'upi', 'bank_transfer', 'ayuva_care_pay'])
   method: DeskPaymentMethod;
   @ApiProperty() @IsString() @MinLength(3) @MaxLength(300) reason: string;
+  @ApiPropertyOptional({ enum: ['wallet', 'original'] })
+  @IsOptional()
+  @IsIn(['wallet', 'original'])
+  destination?: 'wallet' | 'original';
 }
 
 export class ClaimStatusDto {
@@ -585,6 +589,7 @@ export class BillPaymentPartDto {
 export class RecordBillPaymentDto {
   @ApiPropertyOptional() @IsOptional() @IsMongoId() admissionId?: string;
   @ApiPropertyOptional() @IsOptional() @IsMongoId() patientId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsMongoId() memberId?: string;
   @ApiPropertyOptional({
     description: 'Required without an admission or patient',
   })

@@ -59,6 +59,7 @@ const EDITABLE_FIELDS = [
   'locations',
   'departments',
   'insurancePanel',
+  'inHouseDoctorsEnabled',
 ] as const;
 
 @Injectable()
@@ -355,6 +356,8 @@ export class PartnerProfileService {
       requiresApproval: p.requiresApproval ?? false,
       locations: p.locations,
       departments: p.departments ?? [],
+      platformFeePercent: p.platformFeePercent ?? null,
+      inHouseDoctorsEnabled: p.inHouseDoctorsEnabled ?? false,
       rating: p.rating,
       schedule: p.schedule
         ? {

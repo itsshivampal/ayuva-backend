@@ -280,11 +280,15 @@ export class PartnerPrescriptionsService {
     // A push when the course is 85 % done, prompting a follow-up booking.
     await this.refills?.plan(rx);
 
+    const linkedNote = rx.noteId
+      ? await this.noteModel.findById(rx.noteId).select('sketches').lean().exec()
+      : null;
     const pdf = this.documents.prescriptionPdf(
       rx,
       actor.provider,
       await this.documents.brand(actor.provider, rx.signatureRef),
       this.draftPad(actor, rx),
+      linkedNote?.sketches,
     );
     const fileName = `Prescription ${rx.rxNumber} - ${actor.provider.name}.pdf`;
     if (toVault) {
@@ -426,12 +430,16 @@ export class PartnerPrescriptionsService {
 
   async pdf(actor: PartnerActor, id: string) {
     const rx = await this.loadReadable(actor, id);
+    const linkedNote = rx.noteId
+      ? await this.noteModel.findById(rx.noteId).select('sketches').lean().exec()
+      : null;
     return {
       buffer: this.documents.prescriptionPdf(
         rx,
         actor.provider,
         await this.documents.brand(actor.provider, rx.signatureRef),
         this.draftPad(actor, rx),
+        linkedNote?.sketches,
       ),
       fileName: `Prescription ${rx.rxNumber ?? 'draft'}.pdf`,
     };

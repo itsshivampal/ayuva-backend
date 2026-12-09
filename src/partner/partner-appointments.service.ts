@@ -1,11 +1,23 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { randomBytes } from 'node:crypto';
 import {
   Appointment,
   AppointmentDocument,
   AppointmentStatus,
 } from '../core/appointments/schemas/appointment.schema';
+import { ProviderCategory } from '../core/providers/schemas/provider.schema';
+import { User, UserDocument } from '../core/users/schemas/user.schema';
+import {
+  LabCatalogItem,
+  LabCatalogItemDocument,
+} from './lab/schemas/lab-catalog-item.schema';
+import {
+  LabOrderDocument,
+  LabOrderStatus,
+  PartnerLabOrder,
+} from './lab/schemas/lab-order.schema';
 import {
   AppointmentSlot,
   AppointmentSlotDocument,
@@ -45,6 +57,9 @@ export class PartnerAppointmentsService {
     @InjectModel(PartnerMember.name) private readonly memberModel: Model<PartnerMemberDocument>,
     @InjectModel(Referral.name) private readonly referralModel: Model<ReferralDocument>,
     @InjectModel(PartnerCounter.name) private readonly counterModel: Model<PartnerCounterDocument>,
+    @InjectModel(PartnerLabOrder.name) private readonly labOrderModel: Model<LabOrderDocument>,
+    @InjectModel(LabCatalogItem.name) private readonly labCatalogModel: Model<LabCatalogItemDocument>,
+    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     private readonly patients: PartnerPatientsService,
     private readonly context: PartnerContextService,
     private readonly records: PartnerRecordsService,
@@ -197,11 +212,77 @@ export class PartnerAppointmentsService {
     return this.one(userId, id, AuditAction.PARTNER_APPOINTMENT_UPDATE, 'rescheduled');
   }
 
+  /** Shift a delayed doctor's open/confirmed slots forward by +15 or +30 mins on a date. */
+  async shiftSchedule(
+    userId: string,
+    dto: { minutes: 15 | 30; date?: string; memberId?: string },
+  ) {
+    const provider = await this.context.requireLive(userId);
+    const dayStr = dto.date ?? new Date().toISOString().slice(0, 10);
+    const dayStart = new Date(`${dayStr}T00:00:00.000Z`);
+    const dayEnd = new Date(dayStart.getTime() + 86_400_000);
+
+    const appts = await this.appointmentModel
+      .find({
+        providerId: provider._id,
+        status: { $in: [AppointmentStatus.CONFIRMED, AppointmentStatus.REQUESTED] },
+        ...(dto.memberId && Types.ObjectId.isValid(dto.memberId)
+          ? { assignedMemberId: new Types.ObjectId(dto.memberId) }
+          : {}),
+      })
+      .exec();
+
+    const apptSlotIds = new Set(appts.map((a) => a.slotId.toString()));
+    const slots = await this.slotModel
+      .find({
+        providerId: provider._id,
+        date: { $gte: dayStart, $lt: dayEnd },
+        ...(dto.memberId
+          ? { _id: { $in: [...apptSlotIds].map((id) => new Types.ObjectId(id)) } }
+          : { status: { $in: [AppointmentSlotStatus.OPEN, AppointmentSlotStatus.BOOKED, AppointmentSlotStatus.DESK] } }),
+      })
+      .exec();
+
+    const addMins = (hhmm: string, delta: number) => {
+      const [h, m] = hhmm.split(':').map(Number);
+      const total = Math.min(23 * 60 + 55, (h || 0) * 60 + (m || 0) + delta);
+      return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+    };
+
+    let shiftedSlots = 0;
+    const slotNewTime = new Map<string, string>();
+    for (const s of slots) {
+      const nextTime = addMins(s.time, dto.minutes);
+      if (nextTime !== s.time) {
+        s.time = nextTime;
+        await s.save();
+        shiftedSlots += 1;
+        slotNewTime.set(s.id, nextTime);
+      }
+    }
+
+    let notified = 0;
+    for (const a of appts) {
+      const newTime = slotNewTime.get(a.slotId.toString());
+      if (!newTime) continue;
+      notified += 1;
+      await this.notify(
+        a,
+        'booking_changed',
+        `Schedule shifted +${dto.minutes} min`,
+        `Your appointment with ${a.assignedName ?? provider.name} on ${dayStr} has moved to ${newTime} (+${dto.minutes} min).`,
+      );
+    }
+    this.live.publish(provider._id, 'appointments');
+    return { shiftedSlots, notified, minutes: dto.minutes, date: dayStr };
+  }
+
   /**
    * The desk marks the patient as arrived: the patient's open app updates at
    * once over its live connection, and a push says they're checked in.
    */
   async arrived(userId: string, id: string) {
+    const provider = await this.context.requireLive(userId);
     const { appointment } = await this.load(userId, id);
     if (appointment.status !== AppointmentStatus.CONFIRMED) {
       throw new BadRequestException('Only a confirmed appointment can be checked in');
@@ -218,6 +299,78 @@ export class PartnerAppointmentsService {
         .exec();
       appointment.tokenNo = counter.seq;
       await appointment.save();
+    }
+    if (provider.type === ProviderCategory.DIAGNOSTIC) {
+      const exists = await this.labOrderModel.exists({
+        providerId: provider._id,
+        appointmentId: appointment._id,
+      });
+      if (!exists) {
+        const [patient, activeTests] = await Promise.all([
+          this.userModel.findById(appointment.patientId).select('fullName').lean().exec(),
+          this.labCatalogModel.find({ providerId: provider._id, active: true }).exec(),
+        ]);
+        const reason = (appointment.reason ?? '').trim();
+        let matched = reason
+          ? activeTests.filter(
+              (t) =>
+                t.name.trim().toLowerCase() === reason.toLowerCase() ||
+                t.code.trim().toLowerCase() === reason.toLowerCase() ||
+                reason.toLowerCase().includes(t.name.trim().toLowerCase()),
+            )
+          : [];
+        if (!matched.length && activeTests.length) matched = [activeTests[0]];
+        const items: Array<{
+          testId: Types.ObjectId;
+          code: string;
+          name: string;
+          category: string;
+          price: number;
+          sampleType?: string;
+          tatHours: number;
+        }> = matched.length
+          ? matched.map((t) => ({
+              testId: t._id,
+              code: t.code,
+              name: t.name,
+              category: t.category,
+              price: t.price,
+              sampleType: t.sampleType,
+              tatHours: t.tatHours,
+            }))
+          : [
+              {
+                testId: new Types.ObjectId(),
+                code: 'TEST',
+                name: reason || 'Diagnostic Test',
+                category: 'pathology',
+                price: appointment.fee ?? 0,
+                tatHours: 24,
+              },
+            ];
+        const now = new Date();
+        const subtotal = items.reduce((s, i) => s + i.price, 0);
+        const day = now.toISOString().slice(2, 10).replace(/-/g, '');
+        const orderNo = `LAB-${day}-${randomBytes(2).toString('hex').toUpperCase()}`;
+        await this.labOrderModel.create({
+          orderNo,
+          providerId: provider._id,
+          patientId: appointment.patientId,
+          patientName: patient?.fullName ?? 'Patient',
+          items,
+          subtotal,
+          total: subtotal,
+          source: 'appointment',
+          appointmentId: appointment._id,
+          sampleCollection: { type: 'lab' },
+          priority: 'routine',
+          status: LabOrderStatus.ORDERED,
+          payment: { status: appointment.paymentStatus === 'paid' ? 'paid' : 'unpaid' },
+          notes: reason ? `Checked in from appointment: ${reason}` : 'Checked in from appointment',
+          statusHistory: [{ at: now, status: LabOrderStatus.ORDERED, note: 'Checked in at reception' }],
+        });
+        this.live.publish(provider._id, 'lab');
+      }
     }
     this.live.toPatient(appointment.patientId.toString(), {
       t: 'visit',

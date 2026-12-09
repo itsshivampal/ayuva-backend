@@ -86,6 +86,17 @@ export class PartnerCaseFileController {
     sendPdf(res, await this.prints.receipt(a, id));
   }
 
+  @Get('billing/online-payments/:id/receipt.pdf')
+  @RequirePerm(Perm.BILLING_VIEW)
+  @ApiOperation({ summary: 'An online payment receipt or refund voucher' })
+  async onlineReceipt(
+    @PartnerCtx() a: PartnerActor,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    sendPdf(res, await this.prints.onlineReceipt(a, id));
+  }
+
   @Get('lis/samples/:id/report.pdf')
   @RequirePerm(Perm.LIS_VIEW)
   async labReport(

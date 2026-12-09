@@ -1158,6 +1158,40 @@ export class PartnerLabController {
     sendFile(res, buffer, fileName);
   }
 
+  @Post('orders/:id/rx')
+  @RequirePerm(Perm.LAB_ORDERS_MANAGE)
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Upload or attach a Referring Doctor Rx (PDF/image)' })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
+  uploadReferringRx(
+    @PartnerCtx() a: PartnerActor,
+    @Param('id') id: string,
+    @UploadedFile() file: Express.Multer.File | undefined,
+  ) {
+    return this.orders.attachRx(a, id, file);
+  }
+
+  @Get('orders/:id/rx')
+  @RequirePerm(Perm.LAB_ORDERS_VIEW)
+  @ApiOperation({ summary: 'View or download the attached Referring Doctor Rx' })
+  async getReferringRx(
+    @PartnerCtx() a: PartnerActor,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, fileName, mimeType } = await this.orders.getRx(a, id);
+    res.setHeader('Content-Type', mimeType);
+    const safe = fileName.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, "'");
+    res.setHeader('Content-Disposition', `inline; filename="${safe}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  }
+
   @Patch('orders/:id')
   @RequirePerm(Perm.LAB_ORDERS_MANAGE)
   @ApiOperation({
@@ -1805,7 +1839,7 @@ export class PartnerHospitalController {
   }
 
   @Post('billing/payments')
-  @RequirePerm(Perm.CLAIMS_MANAGE)
+  @RequirePerm(Perm.BILLING_VIEW)
   @ApiOperation({
     summary:
       'Record a bill settled at the billing desk — split across methods, e.g. cash + insurance',
@@ -1827,6 +1861,18 @@ export class PartnerHospitalController {
     @Body() dto: RefundDto,
   ) {
     return { refundNo: await this.billPayments.refund(a, id, dto) };
+  }
+
+  @Post('billing/online-payments/:id/refund')
+  @HttpCode(200)
+  @RequirePerm(Perm.BILLING_VIEW)
+  @ApiOperation({ summary: 'Refund all or part of an online payment' })
+  refundOnlinePayment(
+    @PartnerCtx() a: PartnerActor,
+    @Param('id') id: string,
+    @Body() dto: RefundDto,
+  ) {
+    return this.billPayments.refundOnline(a, id, dto);
   }
 
   @Post('billing/payments/:id/void')

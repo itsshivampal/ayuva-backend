@@ -130,6 +130,13 @@ export class PartnerSafetyService {
       recordedByMemberId: actor.member._id,
       recordedByName: actor.member.fullName,
     });
+    // Sync newly recorded allergies onto the patient's HealthProfile so Emergency Card & Pharmacy see them.
+    await this.profileModel
+      .updateOne(
+        { userId: patient._id },
+        { $addToSet: { allergies: dto.substance.trim() } },
+      )
+      .exec();
     // A recorded allergy ends any "no known drug allergies" confirmation.
     await this.allergyModel.updateMany(
       {

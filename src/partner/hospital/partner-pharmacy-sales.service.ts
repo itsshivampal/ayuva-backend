@@ -25,13 +25,17 @@ import {
   StockItemDocument,
   StoreKind,
 } from './schemas/stock-item.schema';
+import { randomBytes } from 'node:crypto';
 import {
   DispenseBillDto,
   ImportStockDto,
   RecallBatchDto,
   RegisterQueryDto,
   ReturnDispenseDto,
+  WalkInPharmacyDto,
 } from './dto/stores.dto';
+import { saleMoney } from './pharmacy-money';
+import { StockReason } from './schemas/stock-move.schema';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 export const CONTROLLED = ['H1', 'X'];
@@ -154,11 +158,17 @@ export class PartnerPharmacySalesService {
         line.itemId!.toString(),
         line.batches,
         quantity,
-        {
-          type: 'prescription',
-          id: d.prescriptionId.toString(),
-          label: d.dispenseNo,
-        },
+        d.prescriptionId
+          ? {
+              type: 'prescription',
+              id: d.prescriptionId.toString(),
+              label: d.dispenseNo,
+            }
+          : {
+              type: 'patient',
+              id: d.patientId?.toString(),
+              label: d.dispenseNo,
+            },
         dto.reason,
       );
       line.returned = (line.returned ?? 0) + quantity;
@@ -343,6 +353,133 @@ export class PartnerPharmacySalesService {
       }
     }
     return results;
+  }
+
+  /** Direct OTC / walk-in bill without an e-prescription (FEFO batch deduction + receipt or ward bill). */
+  async walkInBill(actor: PartnerActor, dto: WalkInPharmacyDto) {
+    const taken: Array<{
+      item: StockItemDocument;
+      picks: Array<{
+        batchId: string;
+        batchNo: string;
+        expiryDate: Date | null;
+        quantity: number;
+        mrp?: number;
+        serials?: string[];
+      }>;
+      undo: () => Promise<void>;
+    }> = [];
+    const dispenseNo = `DSP-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${randomBytes(2).toString('hex').toUpperCase()}`;
+    try {
+      const lines: DispenseDocument['lines'] = [];
+      for (let idx = 0; idx < dto.lines.length; idx++) {
+        const l = dto.lines[idx];
+        const t = await this.stock.take(
+          actor,
+          StoreKind.PHARMACY,
+          l.stockItemId,
+          l.quantity,
+        );
+        taken.push(t);
+        const gross = t.picks.reduce(
+          (sum, p) => sum + p.quantity * (p.mrp ?? 0),
+          0,
+        );
+        const money = saleMoney(gross, t.item.taxPct ?? 0);
+        lines.push({
+          rxIndex: idx,
+          medicine: t.item.name,
+          itemId: t.item._id,
+          itemName: t.item.name,
+          quantity: l.quantity,
+          unit: t.item.unit,
+          batches: t.picks.map((p) => ({
+            batchNo: p.batchNo,
+            expiryDate: p.expiryDate ?? undefined,
+            quantity: p.quantity,
+            mrp: p.mrp,
+          })),
+          complete: true,
+          substituted: false,
+          schedule: t.item.schedule,
+          taxPct: t.item.taxPct ?? 0,
+          tax: money.tax,
+          total: money.total,
+        });
+      }
+      const amount = round2(lines.reduce((s, l) => s + (l.total ?? 0), 0));
+      const d = await this.dispenseModel.create({
+        dispenseNo,
+        providerId: actor.provider._id,
+        rxNumber: 'WALK-IN',
+        ...(dto.admissionId
+          ? { admissionId: new Types.ObjectId(dto.admissionId) }
+          : {}),
+        ...(dto.patientId
+          ? { patientId: new Types.ObjectId(dto.patientId) }
+          : {}),
+        patientName: dto.patientName.trim(),
+        lines,
+        amount,
+        note: dto.note?.trim() || undefined,
+        byMemberId: actor.member._id,
+        byName: actor.member.fullName,
+      });
+      for (const t of taken) {
+        await this.stock.recordIssue(actor, StoreKind.PHARMACY, t, {
+          reason: 'dispensed',
+          ref: {
+            type: 'patient',
+            id: dto.patientId,
+            label: dispenseNo,
+          },
+          patientName: dto.patientName.trim(),
+          ...(dto.admissionId
+            ? { admissionId: new Types.ObjectId(dto.admissionId) }
+            : {}),
+        });
+      }
+      if (dto.bill.to === 'ward' && d.admissionId) {
+        for (const l of d.lines)
+          if (l.total)
+            l.chargeId = await this.charges.addPharmacyLine(
+              actor,
+              d.admissionId,
+              l,
+              d.dispenseNo,
+            );
+        d.billedTo = 'ward';
+        await d.save();
+      } else if (d.amount > 0) {
+        const receipt = await this.receipts.create(actor, {
+          ...(d.patientId ? { patientId: d.patientId.toString() } : { patientName: d.patientName }),
+          description: `Pharmacy Walk-In ${d.dispenseNo}`,
+          parts: [
+            {
+              method: dto.bill.method ?? DeskPaymentMethod.CASH,
+              amount: d.amount,
+              reference: dto.bill.reference,
+            },
+          ],
+        });
+        d.billedTo = 'counter';
+        d.receiptId = new Types.ObjectId(receipt.id);
+        d.receiptNo = receipt.receiptNo;
+        await d.save();
+      }
+      await this.log(actor, d.id, `Walk-in bill ${d.dispenseNo}`);
+      this.live.publish(actor.provider._id, 'pharmacy');
+      return {
+        id: d.id,
+        dispenseNo: d.dispenseNo,
+        amount: d.amount,
+        receiptNo: d.receiptNo ?? null,
+        billedTo: d.billedTo ?? null,
+      };
+    } catch (err) {
+      for (const t of taken) await t.undo().catch(() => undefined);
+      throw err;
+    }
   }
 
   private async billBuffer(actor: PartnerActor, d: DispenseDocument) {

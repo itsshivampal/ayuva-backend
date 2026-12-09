@@ -168,6 +168,24 @@ export class PartnerLabOrder {
   items: LabOrderItem[];
 
   @Prop({ default: 0 })
+  subtotal: number;
+
+  @Prop({ enum: ['amount', 'percent'] })
+  discountType?: 'amount' | 'percent';
+
+  @Prop({ default: 0 })
+  discountValue: number;
+
+  @Prop({ default: 0 })
+  discountAmount: number;
+
+  @Prop({ default: 0 })
+  gstPct: number;
+
+  @Prop({ default: 0 })
+  gstAmount: number;
+
+  @Prop({ default: 0 })
   total: number;
 
   // 'walk_in' | 'appointment' | 'referral'
@@ -267,6 +285,16 @@ export class PartnerLabOrder {
 
   @Prop({ default: '' })
   notes: string;
+
+  /** Referring doctor's prescription uploaded/attached at lab desk (fileRef in storage). */
+  @Prop()
+  referringRxRef?: string;
+
+  @Prop()
+  referringRxName?: string;
+
+  @Prop()
+  referringRxMime?: string;
 
   createdAt?: Date;
   updatedAt?: Date;

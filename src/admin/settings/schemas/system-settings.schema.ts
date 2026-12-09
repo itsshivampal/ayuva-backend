@@ -20,6 +20,15 @@ export class SystemSettings {
   @Prop({ default: true })
   enforce2FAForAdmins: boolean;
 
+  @Prop({ default: 15, min: 0, max: 100 })
+  defaultPlatformFeePercent: number;
+
+  @Prop({ default: false })
+  demoDataEnabled: boolean;
+
+  @Prop()
+  demoSeededAt?: Date;
+
   @Prop({
     type: Object,
     default: {

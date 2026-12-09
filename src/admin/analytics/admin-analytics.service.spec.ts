@@ -9,6 +9,10 @@ function buildService() {
   const medicationModel = { distinct: jest.fn() };
   const medicalRecordModel = { distinct: jest.fn() };
   const providerModel = { distinct: jest.fn() };
+  const auditLogModel = { countDocuments: jest.fn(), find: jest.fn() };
+  const healthCheckService = { checkAll: jest.fn() };
+  const operationsService = { list: jest.fn() };
+  const auditLogService = { record: jest.fn() };
 
   const service = new AdminAnalyticsService(
     userModel as any,
@@ -19,6 +23,10 @@ function buildService() {
     medicationModel as any,
     medicalRecordModel as any,
     providerModel as any,
+    auditLogModel as any,
+    healthCheckService as any,
+    operationsService as any,
+    auditLogService as any,
   );
   return {
     service,

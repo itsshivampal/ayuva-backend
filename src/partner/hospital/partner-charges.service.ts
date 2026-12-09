@@ -286,6 +286,87 @@ export class PartnerChargesService {
     return c._id;
   }
 
+  /** Auto-posts in-house lab / scan charges for an inpatient sample using Settings -> Service prices. */
+  async addLisCharges(
+    actor: PartnerActor,
+    admissionId: Types.ObjectId,
+    tests: string[],
+    accessionNo: string,
+  ): Promise<void> {
+    if (!tests.length) return;
+    const [a, catalog] = await Promise.all([
+      this.admissionModel
+        .findOne({ _id: admissionId, providerId: actor.provider._id })
+        .exec(),
+      this.priceModel
+        .find({
+          providerId: actor.provider._id,
+          active: true,
+          category: { $in: ['investigation', 'procedure', 'other'] },
+        })
+        .lean()
+        .exec(),
+    ]);
+    if (!a || !catalog.length) return;
+    for (const testName of tests) {
+      const norm = testName.trim().toLowerCase();
+      const match =
+        catalog.find((p) => p.name.trim().toLowerCase() === norm) ??
+        catalog.find(
+          (p) =>
+            p.category === 'investigation' &&
+            (p.name.trim().toLowerCase().includes(norm) ||
+              norm.includes(p.name.trim().toLowerCase())),
+        );
+      if (!match) continue;
+      const { amount, tax, total } = chargeMoney(match.price, 1, match.taxPct ?? 0);
+      await this.chargeModel.create({
+        providerId: actor.provider._id,
+        admissionId: a._id,
+        patientId: a.patientId,
+        serviceId: match._id,
+        name: match.name,
+        category: match.category,
+        unit: match.unit ?? 'test',
+        quantity: 1,
+        unitPrice: match.price,
+        taxPct: match.taxPct ?? 0,
+        amount,
+        tax,
+        total,
+        givenAt: new Date(),
+        note: `LIS ${accessionNo}`,
+        addedByMemberId: actor.member._id,
+        addedByName: actor.member.fullName,
+      });
+    }
+  }
+
+  /** Voids auto-posted LIS charges when a sample is cancelled. */
+  async voidLisCharges(
+    actor: PartnerActor,
+    admissionId: Types.ObjectId,
+    accessionNo: string,
+  ): Promise<void> {
+    await this.chargeModel
+      .updateMany(
+        {
+          providerId: actor.provider._id,
+          admissionId,
+          note: `LIS ${accessionNo}`,
+          voidedAt: { $exists: false },
+        },
+        {
+          $set: {
+            voidedAt: new Date(),
+            voidedByName: actor.member.fullName,
+            voidReason: `Sample ${accessionNo} cancelled`,
+          },
+        },
+      )
+      .exec();
+  }
+
   /** Some of it came back: the old line is voided and what was kept is charged. */
   async reducePharmacyLine(
     actor: PartnerActor,
@@ -421,6 +502,10 @@ export class PartnerChargesService {
         })),
         paid: s.paid,
         balance: s.balance,
+        insurerDue: s.insurerDue,
+        patientDue: s.patientDue,
+        approvedInsurance: s.approvedInsurance,
+        unapprovedInsurance: s.unapprovedInsurance,
       },
     );
     return { buffer, fileName: `Bill ${a.admissionNo}.pdf` };
@@ -486,13 +571,20 @@ export class PartnerChargesService {
       .flatMap((p) => p.parts)
       .filter((x) => x.method === DeskPaymentMethod.INSURANCE)
       .reduce((n, x) => n + x.amount, 0);
+    const approvedInsurance = round2(claim?.amountApproved ?? 0);
+    const unapprovedInsurance =
+      claim && claim.amountApproved !== undefined
+        ? Math.max(0, round2((claim.amountClaimed ?? 0) - claim.amountApproved))
+        : 0;
     const insurerDue = Math.min(
       Math.max(0, balance),
-      Math.max(0, round2((claim?.amountApproved ?? 0) - fromInsurer)),
+      Math.max(0, round2(approvedInsurance - fromInsurer)),
     );
     return {
       insurerDue,
       patientDue: round2(Math.max(0, balance - insurerDue)),
+      approvedInsurance,
+      unapprovedInsurance,
       admissionId: a.id,
       admissionNo: a.admissionNo,
       patientName: a.patientName,

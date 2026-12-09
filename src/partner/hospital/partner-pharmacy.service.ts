@@ -107,6 +107,7 @@ export class PartnerPharmacyService {
       .exec();
     const byRx = new Map<string, DispenseDocument[]>();
     for (const d of dispenses) {
+      if (!d.prescriptionId) continue;
       const k = d.prescriptionId.toString();
       byRx.set(k, [...(byRx.get(k) ?? []), d]);
     }
@@ -121,13 +122,24 @@ export class PartnerPharmacyService {
 
   async get(actor: PartnerActor, id: string) {
     const rx = await this.loadRx(actor, id);
-    const dispenses = await this.dispenseModel
-      .find({ prescriptionId: rx._id })
-      .sort({ createdAt: 1 })
-      .exec();
+    const [dispenses, alerts] = await Promise.all([
+      this.dispenseModel
+        .find({ prescriptionId: rx._id })
+        .sort({ createdAt: 1 })
+        .exec(),
+      this.safety.alerts(actor, rx.patientId.toString()),
+    ]);
     const row = this.row(rx, dispenses, await this.stockForMatching(actor));
+    const patientAllergies = [
+      ...new Set([
+        ...alerts.recorded.map((a) => a.substance ?? '').filter(Boolean),
+        ...alerts.patientReported,
+      ]),
+    ];
     return {
       ...row,
+      patientAllergies,
+      noKnownAllergies: alerts.noKnownAllergies,
       // Only while something is still to be handed over.
       warnings:
         row.status === 'dispensed'

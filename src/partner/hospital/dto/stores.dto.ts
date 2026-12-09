@@ -387,6 +387,7 @@ const COUNTER_METHODS = [
   DeskPaymentMethod.CASH,
   DeskPaymentMethod.CARD,
   DeskPaymentMethod.UPI,
+  DeskPaymentMethod.AYUVA_CARE_PAY,
 ];
 
 export class DispenseBillDto {
@@ -445,6 +446,29 @@ export class DispenseDto {
   @IsString()
   @MaxLength(300)
   note?: string;
+}
+
+export class WalkInLineDto {
+  @ApiProperty() @IsMongoId() stockItemId: string;
+  @ApiProperty() @IsInt() @Min(1) @Max(100_000) quantity: number;
+}
+
+export class WalkInPharmacyDto {
+  @ApiPropertyOptional() @IsOptional() @IsMongoId() patientId?: string;
+  @ApiProperty() @IsString() @MinLength(2) @MaxLength(120) patientName: string;
+  @ApiPropertyOptional() @IsOptional() @IsMongoId() admissionId?: string;
+  @ApiProperty({ type: [WalkInLineDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(40)
+  @ValidateNested({ each: true })
+  @Type(() => WalkInLineDto)
+  lines: WalkInLineDto[];
+  @ApiProperty({ type: DispenseBillDto })
+  @ValidateNested()
+  @Type(() => DispenseBillDto)
+  bill: DispenseBillDto;
+  @ApiPropertyOptional() @IsOptional() @Transform(trim) @IsString() @MaxLength(300) note?: string;
 }
 
 export class ReturnLineDto {

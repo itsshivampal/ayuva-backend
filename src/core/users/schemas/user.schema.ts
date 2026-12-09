@@ -221,6 +221,10 @@ export class User {
   @Prop()
   facilityLockedAt?: Date;
 
+  /** AYUVA Medical Wallet balance (INR) used for Care Pay & instant refunds. */
+  @Prop({ default: 0, min: 0 })
+  medicalWalletBalance?: number;
+
   // "Terminate web tokens": access and refresh tokens issued before this are refused.
   @Prop()
   tokensValidAfter?: Date;

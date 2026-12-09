@@ -28,6 +28,7 @@ import {
   UserRole,
   UserStatus,
 } from '../../core/users/schemas/user.schema';
+import { InsuranceService } from '../../core/insurance/insurance.service';
 import { SMS_SENDER } from '../../notifications/sms/sms-sender';
 import type { SmsSender } from '../../notifications/sms/sms-sender';
 import {
@@ -53,6 +54,7 @@ export class PartnerErCardService {
     @InjectModel(PartnerPatientIntake.name)
     private readonly intakeModel: Model<PartnerPatientIntakeDocument>,
     @Inject(SMS_SENDER) private readonly sms: SmsSender,
+    private readonly insurance: InsuranceService,
     private readonly audit: AuditLogService,
   ) {}
 
@@ -111,13 +113,19 @@ export class PartnerErCardService {
 
   async medical(actor: PartnerActor, patientId: Types.ObjectId) {
     if (!actor.permissions.includes(Perm.ER_TRIAGE)) return null;
-    const [profile, medicines] = await Promise.all([
+    const [profile, medicines, user, insurance] = await Promise.all([
       this.profileModel.findOne({ userId: patientId }).lean().exec(),
       this.medicationModel
         .find({ userId: patientId, active: true })
         .select('name dosage')
         .lean()
         .exec(),
+      this.userModel
+        .findById(patientId)
+        .select('medicalWalletBalance')
+        .lean()
+        .exec(),
+      this.insurance.get(patientId),
     ]);
     return {
       bloodGroup: profile?.bloodGroup || null,
@@ -125,6 +133,8 @@ export class PartnerErCardService {
       conditions: profile?.conditions ?? [],
       medicines: medicines.map((m) => `${m.name} ${m.dosage}`.trim()),
       contact: await this.contact(patientId),
+      walletBalance: user?.medicalWalletBalance ?? 0,
+      insurance: insurance ?? null,
     };
   }
 

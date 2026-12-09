@@ -56,6 +56,7 @@ import {
   planIssue,
   usableQuantity,
 } from './stock';
+import { PartnerDocumentsService } from '../documents/partner-documents.service';
 
 const STORE_LABEL: Record<StoreKind, string> = {
   [StoreKind.PHARMACY]: 'pharmacy',
@@ -95,6 +96,7 @@ export class PartnerStockService {
     private readonly admissionModel: Model<AdmissionDocument>,
     private readonly audit: AuditLogService,
     private readonly live: LiveBus,
+    private readonly documents: PartnerDocumentsService,
     @Inject(WHATSAPP_SENDER) private readonly whatsapp: WhatsAppSender,
   ) {}
 
@@ -814,6 +816,42 @@ export class PartnerStockService {
       })),
       updatedAt: i.updatedAt?.toISOString() ?? null,
     };
+  }
+
+  /** Stock & expiry ledger PDF for Pharmacy or Central Supply. */
+  async stockLedgerPdf(actor: PartnerActor, store: StoreKind) {
+    const res = await this.list(actor, store, {});
+    const rows = res.flatMap((i) =>
+      i.batches.length
+        ? i.batches.map((b) => ({
+            name: i.name,
+            batchNo: b.batchNo,
+            expiry: b.expiryDate ? b.expiryDate.slice(0, 10) : '—',
+            state: b.state.replace('_', ' '),
+            quantity: b.quantity,
+            unit: i.unit,
+            mrp: b.mrp != null ? `Rs. ${b.mrp.toFixed(2)}` : '—',
+          }))
+        : [
+            {
+              name: i.name,
+              batchNo: '—',
+              expiry: '—',
+              state: 'no stock',
+              quantity: i.quantity,
+              unit: i.unit,
+              mrp: '—',
+            },
+          ],
+    );
+    const title = store === StoreKind.PHARMACY ? 'Pharmacy' : 'Central supply';
+    const buffer = this.documents.stockLedgerPdf(
+      title,
+      rows,
+      actor.provider,
+      await this.documents.brand(actor.provider),
+    );
+    return { buffer, fileName: `${title} Stock & Expiry Ledger.pdf` };
   }
 
   private record(

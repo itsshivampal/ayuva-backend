@@ -386,6 +386,40 @@ export class PartnerVisitsService {
     return { buffer, fileName: `Visit ${patient.fullName}.pdf` };
   }
 
+  /** OPD Token & Walk-In Registration Slip (A4 PDF with letterhead). */
+  async tokenSlipPdf(actor: PartnerActor, id: string) {
+    const { appointment: a } = await this.appointments.load(actor.userId, id);
+    const [patient, slot, desk] = await Promise.all([
+      this.patients.assertLinked(actor, a.patientId.toString()),
+      this.slotModel.findById(a.slotId).lean().exec(),
+      this.desk.details(actor.provider._id, a.patientId),
+    ]);
+    const date = slot?.date
+      ? slot.date.toISOString().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    const buffer = this.documents.opdTokenPdf(
+      {
+        tokenNo: a.tokenNo ?? null,
+        hospitalNo: desk.hospitalNo ?? null,
+        patientName: patient.fullName,
+        doctorName: a.assignedName ?? null,
+        department: a.department ?? null,
+        date,
+        time: slot?.time ?? '',
+        visitType: a.visitType ?? 'new',
+        fee: a.fee ?? null,
+        paymentStatus: a.paymentStatus ?? 'unpaid',
+        receiptNo: a.receiptNo ?? null,
+      },
+      actor.provider,
+      await this.documents.brand(actor.provider),
+    );
+    return {
+      buffer,
+      fileName: `Token ${a.tokenNo != null ? String(a.tokenNo).padStart(2, '0') : patient.fullName}.pdf`,
+    };
+  }
+
   // ── Admitting from a visit ────────────────────────────────────────────────
 
   /** The visit an admission starts from, checked before a bed is taken. */
@@ -564,6 +598,7 @@ export class PartnerVisitsService {
     if (!a.fee) return;
     const receipt = await this.receipts.create(actor, {
       patientId: a.patientId.toString(),
+      memberId: a.assignedMemberId?.toString(),
       description: `Consultation${a.assignedName ? `, ${a.assignedName}` : ''}`,
       parts: [
         {

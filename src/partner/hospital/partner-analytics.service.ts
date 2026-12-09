@@ -67,6 +67,10 @@ import { wallClock } from './clock';
 import { AppNotificationsService } from '../../notifications/app-notifications.service';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { AuditAction } from '../../audit-log/schemas/audit-log.schema';
+import {
+  SystemSettings,
+  SystemSettingsDocument,
+} from '../../admin/settings/schemas/system-settings.schema';
 
 /** wallClock's weekday codes in forecast order (Monday first). */
 const WALL_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -111,6 +115,8 @@ export class PartnerAnalyticsService {
     private readonly labOrderModel: Model<LabOrderDocument>,
     @InjectModel(PartnerAdmission.name)
     private readonly admissionModel: Model<AdmissionDocument>,
+    @InjectModel(SystemSettings.name)
+    private readonly settingsModel: Model<SystemSettingsDocument>,
     private readonly claims: PartnerClaimsService,
     private readonly billPayments: PartnerBillPaymentsService,
     private readonly config: ConfigService,
@@ -572,19 +578,44 @@ export class PartnerAnalyticsService {
           for (const t of rows) t.amount -= t.refundAmount ?? 0;
           return rows;
         }),
-      this.txModel.aggregate<{ _id: string; total: number; n: number }>([
+      this.txModel.aggregate<{
+        _id: string;
+        total: number;
+        refunded: number;
+        n: number;
+      }>([
         { $match: { providerId, createdAt: { $gte: since } } },
         {
           $group: {
             _id: '$status',
             total: { $sum: '$amount' },
+            refunded: { $sum: { $ifNull: ['$refundAmount', 0] } },
             n: { $sum: 1 },
           },
         },
       ]),
       this.txModel.aggregate<{ _id: string; total: number }>([
-        { $match: { providerId, status: TransactionStatus.SUCCESSFUL } },
-        { $group: { _id: '$settlementStatus', total: { $sum: '$amount' } } },
+        {
+          $match: {
+            providerId,
+            status: {
+              $in: [
+                TransactionStatus.SUCCESSFUL,
+                TransactionStatus.PARTIALLY_REFUNDED,
+              ],
+            },
+          },
+        },
+        {
+          $group: {
+            _id: '$settlementStatus',
+            total: {
+              $sum: {
+                $subtract: ['$amount', { $ifNull: ['$refundAmount', 0] }],
+              },
+            },
+          },
+        },
       ]),
       this.txModel
         .find({ providerId })
@@ -693,9 +724,11 @@ export class PartnerAnalyticsService {
         window: sumSince(since),
       },
       pending: status(TransactionStatus.PENDING)?.total ?? 0,
-      refunded:
+      refunded: round2(
         (status(TransactionStatus.REFUNDED)?.total ?? 0) +
-        (status(TransactionStatus.PARTIALLY_REFUNDED)?.total ?? 0),
+          (status(TransactionStatus.PARTIALLY_REFUNDED)?.refunded ?? 0) +
+          deskInWindow.reduce((s, p) => s + (p.refunded ?? 0), 0),
+      ),
       failed: status(TransactionStatus.FAILED)?.n ?? 0,
       payouts: {
         settled: settlement.find((s) => s._id === 'settled')?.total ?? 0,
@@ -708,33 +741,54 @@ export class PartnerAnalyticsService {
         .sort((a, b) => b.amount - a.amount),
       daily,
       recent: [
-        ...recent.map((t) => ({
-          id: t.id,
-          source: 'online' as const,
-          receiptNo: `AYV-${t.id.slice(-8).toUpperCase()}`,
-          patientName: nameById.get(t.patientId.toString()) ?? 'Patient',
-          description: null,
-          amount: t.amount,
-          currency: t.currency,
-          method: t.paymentMethod ?? null,
-          methods: t.paymentMethod
-            ? [
-                {
-                  method: t.paymentMethod,
-                  amount: t.amount,
-                  reference: null,
-                  claimNo: null,
-                },
-              ]
-            : [],
-          split: false,
-          status: t.status,
-          settlementStatus: t.settlementStatus,
-          paidAt: t.paidAt?.toISOString() ?? null,
-          createdAt: (t.createdAt ?? new Date()).toISOString(),
-          recordedByName: null,
-          voidReason: null,
-        })),
+        ...recent.map((t) => {
+          const meta = (t.metadata ?? {}) as Record<string, string>;
+          const refunded = t.refundAmount ?? 0;
+          return {
+            id: t.id,
+            source: 'online' as const,
+            receiptNo: `AYV-${t.id.slice(-8).toUpperCase()}`,
+            invoiceNo: null,
+            patientName: nameById.get(t.patientId.toString()) ?? 'Patient',
+            description: null,
+            amount: t.amount,
+            currency: t.currency,
+            method: t.paymentMethod ?? null,
+            methods: t.paymentMethod
+              ? [
+                  {
+                    method: t.paymentMethod,
+                    amount: t.amount,
+                    reference: null,
+                    claimNo: null,
+                  },
+                ]
+              : [],
+            split: false,
+            status: t.status,
+            settlementStatus: t.settlementStatus,
+            paidAt: t.paidAt?.toISOString() ?? null,
+            createdAt: (t.createdAt ?? new Date()).toISOString(),
+            recordedByName: null,
+            voidReason: null,
+            refunded,
+            refunds: refunded
+              ? [
+                  {
+                    refundNo: meta.refundNo ?? `RFD-${t.id.slice(-6).toUpperCase()}`,
+                    amount: refunded,
+                    method:
+                      meta.refundDestination === 'wallet'
+                        ? 'ayuva_care_pay'
+                        : t.paymentMethod ?? 'online',
+                    reason: t.refundReason ?? 'Refunded',
+                    at: (t.refundedAt ?? new Date()).toISOString(),
+                    byName: meta.refundedBy ?? null,
+                  },
+                ]
+              : [],
+          };
+        }),
         ...deskRecent.map((p) => this.billPayments.row(p)),
       ]
         .sort((a, b) =>
@@ -755,6 +809,7 @@ export class PartnerAnalyticsService {
           }
         : null,
       lab,
+      inHouseDoctorsEnabled: !!actor.provider.inHouseDoctorsEnabled,
       claims: hospital ? await this.claims.summary(providerId) : null,
       split: await this.earningsSplit(
         actor,
@@ -763,14 +818,67 @@ export class PartnerAnalyticsService {
     };
   }
 
+  /** Net monthly earnings for a logged-in doctor (or solo clinic owner) after platform fee. */
+  async myEarningsThisMonth(actor: PartnerActor): Promise<number | null> {
+    if (actor.orgType !== OrgType.CLINIC && actor.role !== StaffRole.DOCTOR) {
+      return null;
+    }
+    const now = new Date();
+    const monthStart = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+    );
+    const txs = await this.txModel
+      .find({
+        providerId: actor.provider._id,
+        status: {
+          $in: [
+            TransactionStatus.SUCCESSFUL,
+            TransactionStatus.PARTIALLY_REFUNDED,
+          ],
+        },
+        paidAt: { $gte: monthStart },
+      })
+      .exec()
+      .then((rows) => {
+        for (const t of rows) t.amount -= t.refundAmount ?? 0;
+        return rows;
+      });
+    const split = await this.earningsSplit(actor, txs);
+    const money = (v: number) => Math.round(v * 100) / 100;
+    if (actor.orgType === OrgType.CLINIC && actor.role === StaffRole.ADMIN) {
+      const desk = await this.billPayments.since(actor.provider._id, monthStart);
+      const deskKept = desk.reduce(
+        (sum, p) => sum + (p.total - (p.refunded ?? 0)),
+        0,
+      );
+      return money(split.net + deskKept);
+    }
+    const mine = split.doctors.find(
+      (d) => d.memberId === actor.member._id.toString(),
+    );
+    if (!mine) return 0;
+    if (mine.sharePercent === null && actor.orgType === OrgType.CLINIC) {
+      return mine.net;
+    }
+    return mine.doctorEarnings;
+  }
+
   /**
    * Who earned what in the window: Ayuva's platform fee comes off the top, then
    * each doctor's configured share of the rest is separated from what the
    * organisation keeps. A payment counts for the doctor assigned to its booking.
    */
   private async earningsSplit(actor: PartnerActor, txs: TransactionDocument[]) {
+    const sysSettings = await this.settingsModel
+      .findOne()
+      .select('defaultPlatformFeePercent')
+      .lean()
+      .exec();
     const percent =
-      this.config.get<number>('payments.platformFeePercent') ?? 15;
+      actor.provider.platformFeePercent ??
+      sysSettings?.defaultPlatformFeePercent ??
+      this.config.get<number>('payments.platformFeePercent') ??
+      15;
     const money = (v: number) => Math.round(v * 100) / 100;
     const apptIds = txs
       .map((t) => t.appointmentId)

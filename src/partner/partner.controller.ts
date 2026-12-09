@@ -1,6 +1,7 @@
 import { parseCv } from './cv-parse';
 import { readDocumentText } from '../core/records/document-text';
 import { PartnerDigestService } from './clinical/partner-digest.service';
+import { PartnerAnalyticsService } from './hospital/partner-analytics.service';
 import { RecordViewKeysService } from './record-view-keys.service';
 import { PartnerPreVisitService } from './clinical/partner-pre-visit.service';
 import { PartnerOverviewService } from './partner-overview.service';
@@ -76,6 +77,7 @@ import {
   PartnerRescheduleDto,
   PartnerSlotsQueryDto,
   RejectAppointmentDto,
+  ShiftScheduleDto,
   UpdatePartnerProfileDto,
 } from './dto/partner.dto';
 
@@ -139,6 +141,7 @@ export class PartnerController {
     private readonly viewKeys: RecordViewKeysService,
     private readonly digests: PartnerDigestService,
     private readonly overview: PartnerOverviewService,
+    private readonly analytics: PartnerAnalyticsService,
   ) {}
 
   // ── P01/P02 profile, verification status, availability ─────────────────────
@@ -298,7 +301,10 @@ export class PartnerController {
     summary: "Today's appointments, pending items, recent shared reports (P03)",
   })
   async dashboard(@PartnerCtx() actor: PartnerActor) {
-    const data = await this.profile.dashboard(actor.userId);
+    const [data, myEarningsThisMonth] = await Promise.all([
+      this.profile.dashboard(actor.userId),
+      this.analytics.myEarningsThisMonth(actor),
+    ]);
     // Revenue is for roles that see billing; shares need patient access.
     return {
       ...data,
@@ -307,6 +313,7 @@ export class PartnerController {
         revenueThisMonth: actor.permissions.includes(Perm.BILLING_VIEW)
           ? data.kpis.revenueThisMonth
           : null,
+        myEarningsThisMonth,
       },
       todaysAppointments: actor.permissions.includes(Perm.APPOINTMENTS_VIEW)
         ? data.todaysAppointments
@@ -501,6 +508,15 @@ export class PartnerController {
     @Body() dto: PartnerRescheduleDto,
   ) {
     return this.appointments.reschedule(u.sub, id, dto.newSlotId);
+  }
+
+  @Post('appointments/shift-schedule')
+  @HttpCode(200)
+  @UseGuards(PartnerPermGuard)
+  @RequirePerm(Perm.APPOINTMENTS_MANAGE)
+  @ApiOperation({ summary: 'Shift a delayed doctor’s slots on a day by +15 or +30 mins' })
+  shiftSchedule(@CurrentUser() u: JwtPayload, @Body() dto: ShiftScheduleDto) {
+    return this.appointments.shiftSchedule(u.sub, dto);
   }
 
   @Post('appointments/:id/complete')

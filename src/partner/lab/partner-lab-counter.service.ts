@@ -6,7 +6,10 @@ import { PartnerDocumentsService } from '../documents/partner-documents.service'
 import { PartnerBillPaymentsService } from '../hospital/partner-bill-payments.service';
 import type { PartnerActor } from '../rbac/partner-perm.guard';
 import { CreateLabOrderDto, LabPaymentDto } from './dto/lab.dto';
-import { PartnerLabOrdersService } from './partner-lab-orders.service';
+import {
+  computeLabOrderTotals,
+  PartnerLabOrdersService,
+} from './partner-lab-orders.service';
 import {
   LabOrderDocument,
   LabOrderStatus,
@@ -36,7 +39,29 @@ export class PartnerLabCounterService {
     const order = await this.orders.load(actor, id);
     if (order.status === LabOrderStatus.CANCELLED)
       throw new BadRequestException('This order was cancelled');
-    if (!order.total)
+    const baseSub =
+      order.subtotal || order.items.reduce((s, i) => s + i.price, 0);
+    const hasPricingAdjust =
+      dto.discountValue !== undefined ||
+      dto.discountType !== undefined ||
+      dto.gstPct !== undefined;
+    const pricing = hasPricingAdjust
+      ? computeLabOrderTotals(
+          baseSub,
+          dto.discountType ?? order.discountType,
+          dto.discountValue ?? order.discountValue ?? 0,
+          dto.gstPct ?? order.gstPct ?? 0,
+        )
+      : {
+          subtotal: baseSub,
+          discountType: order.discountType,
+          discountValue: order.discountValue ?? 0,
+          discountAmount: order.discountAmount ?? 0,
+          gstPct: order.gstPct ?? 0,
+          gstAmount: order.gstAmount ?? 0,
+          total: order.total,
+        };
+    if (!pricing.total)
       throw new BadRequestException('There is nothing to pay on this order');
     // Claimed first, so two people at the counter can't both charge the patient.
     const claimed = await this.orderModel
@@ -44,6 +69,7 @@ export class PartnerLabCounterService {
         { _id: order._id, 'payment.status': 'unpaid' },
         {
           $set: {
+            ...pricing,
             payment: { status: 'paid', method: dto.method, paidAt: new Date() },
           },
         },
@@ -62,7 +88,7 @@ export class PartnerLabCounterService {
         parts: [
           {
             method: dto.method,
-            amount: order.total,
+            amount: pricing.total,
             reference: dto.reference,
           },
         ],

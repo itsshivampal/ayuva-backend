@@ -40,6 +40,7 @@ import {
   overTarget,
 } from './lis-rules';
 import { dayKey, dayStart } from './clock';
+import { PartnerChargesService } from './partner-charges.service';
 
 const DAY = 24 * 60 * 60 * 1000;
 const OPEN: LisStatus[] = [
@@ -92,6 +93,7 @@ export class PartnerLisService {
     private readonly admissionModel: Model<AdmissionDocument>,
     @InjectModel(ErVisit.name) private readonly erModel: Model<ErVisitDocument>,
     private readonly notifier: PartnerNotifierService,
+    private readonly charges: PartnerChargesService,
     private readonly audit: AuditLogService,
   ) {}
 
@@ -198,6 +200,11 @@ export class PartnerLisService {
         if ((err as { code?: number }).code !== 11000 || attempt === 4)
           throw err;
       }
+    }
+    if (sample?.admissionId && sample.tests.length) {
+      await this.charges
+        .addLisCharges(actor, sample.admissionId, sample.tests, sample.accessionNo)
+        .catch(() => undefined);
     }
     await this.record(actor, sample!, AuditAction.PARTNER_LIS_UPDATE, {
       change: 'requested',
@@ -411,6 +418,11 @@ export class PartnerLisService {
     this.move(s, 'cancelled');
     this.log(actor, s, LisStatus.CANCELLED, dto.reason);
     await s.save();
+    if (s.admissionId) {
+      await this.charges
+        .voidLisCharges(actor, s.admissionId, s.accessionNo)
+        .catch(() => undefined);
+    }
     await this.record(actor, s, AuditAction.PARTNER_LIS_UPDATE, {
       change: 'cancelled',
     });

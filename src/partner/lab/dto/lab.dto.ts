@@ -302,12 +302,13 @@ export class AdjustStockDto {
 }
 
 export class LabPaymentDto {
-  @ApiProperty({ enum: ['cash', 'card', 'upi', 'insurance'] })
+  @ApiProperty({ enum: ['cash', 'card', 'upi', 'insurance', 'ayuva_care_pay'] })
   @IsIn([
     DeskPaymentMethod.CASH,
     DeskPaymentMethod.CARD,
     DeskPaymentMethod.UPI,
     DeskPaymentMethod.INSURANCE,
+    DeskPaymentMethod.AYUVA_CARE_PAY,
   ])
   method: DeskPaymentMethod;
 
@@ -316,6 +317,24 @@ export class LabPaymentDto {
   @IsString()
   @MaxLength(80)
   reference?: string;
+
+  @ApiPropertyOptional({ enum: ['amount', 'percent'] })
+  @IsOptional()
+  @IsIn(['amount', 'percent'])
+  discountType?: 'amount' | 'percent';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  discountValue?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(40)
+  gstPct?: number;
 }
 
 export class CreateLabOrderDto {
@@ -350,6 +369,24 @@ export class CreateLabOrderDto {
   @IsString()
   @MaxLength(1000)
   notes?: string;
+
+  @ApiPropertyOptional({ enum: ['amount', 'percent'] })
+  @IsOptional()
+  @IsIn(['amount', 'percent'])
+  discountType?: 'amount' | 'percent';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  discountValue?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(40)
+  gstPct?: number;
 
   @ApiPropertyOptional({ type: LabPaymentDto })
   @IsOptional()

@@ -166,6 +166,11 @@ export class UpdatePartnerProfileDto {
   @ArrayMaxSize(40)
   @IsString({ each: true })
   departments?: string[];
+
+  @ApiPropertyOptional({ description: 'Diagnostic centres only: enable in-house consulting doctors billing split' })
+  @IsOptional()
+  @IsBoolean()
+  inHouseDoctorsEnabled?: boolean;
 }
 
 export class PartnerAppointmentsQueryDto {
@@ -209,6 +214,23 @@ export class PartnerRescheduleDto {
   @ApiProperty({ description: 'An OPEN slot belonging to this provider' })
   @IsString()
   newSlotId: string;
+}
+
+export class ShiftScheduleDto {
+  @ApiProperty({ enum: [15, 30] })
+  @IsInt()
+  @IsIn([15, 30])
+  minutes: 15 | 30;
+
+  @ApiPropertyOptional({ example: '2026-12-08' })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  date?: string;
+
+  @ApiPropertyOptional({ description: 'Doctor member id (defaults to all active slots on date)' })
+  @IsOptional()
+  @IsMongoId()
+  memberId?: string;
 }
 
 export class PartnerFollowUpDto {

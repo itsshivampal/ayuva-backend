@@ -152,6 +152,9 @@ export class AdminProvidersService {
       rating: dto.rating ?? 0,
       avgWaitMinutes: dto.avgWaitMinutes ?? 0,
       consultationFee: dto.consultationFee,
+      ...(dto.platformFeePercent !== undefined
+        ? { platformFeePercent: dto.platformFeePercent ?? undefined }
+        : {}),
       status: dto.status ?? ProviderStatus.ACTIVE,
       profileImageUrl: dto.profileImageUrl,
     });
@@ -174,6 +177,13 @@ export class AdminProvidersService {
       provider.avgWaitMinutes = dto.avgWaitMinutes;
     if (dto.consultationFee !== undefined)
       provider.consultationFee = dto.consultationFee;
+    if (dto.platformFeePercent !== undefined) {
+      if (dto.platformFeePercent === null) {
+        provider.set('platformFeePercent', undefined);
+      } else {
+        provider.platformFeePercent = dto.platformFeePercent;
+      }
+    }
     if (dto.profileImageUrl !== undefined)
       provider.profileImageUrl = dto.profileImageUrl;
     // FR-13.4: deactivating here is what excludes the provider from patient-facing
@@ -714,6 +724,7 @@ export class AdminProvidersService {
       rating: provider.rating,
       avgWaitMinutes: provider.avgWaitMinutes,
       consultationFee: provider.consultationFee,
+      platformFeePercent: provider.platformFeePercent,
       status: provider.status,
       profileImageUrl: provider.profileImageUrl,
       email: provider.email,

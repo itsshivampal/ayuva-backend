@@ -80,4 +80,11 @@ export class CreateProviderDto {
   @IsNumber()
   @Min(0)
   consultationFee?: number;
+
+  @ApiPropertyOptional({ nullable: true, example: 15, minimum: 0, maximum: 100 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  platformFeePercent?: number | null;
 }

@@ -1,5 +1,5 @@
 import { ApiPropertyOptional, PartialType } from '@nestjs/swagger';
-import { IsEnum, IsOptional, IsString } from 'class-validator';
+import { IsEnum, IsNumber, IsOptional, IsString, Max, Min, ValidateIf } from 'class-validator';
 import { CreateProviderDto } from '../../../core/providers/dto/create-provider.dto';
 import { ProviderStatus } from '../../../core/providers/schemas/provider.schema';
 
@@ -14,4 +14,12 @@ export class UpdateProviderDto extends PartialType(CreateProviderDto) {
   @IsOptional()
   @IsString()
   profileImageUrl?: string;
+
+  @ApiPropertyOptional({ nullable: true, example: 12, minimum: 0, maximum: 100 })
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  override platformFeePercent?: number | null;
 }
