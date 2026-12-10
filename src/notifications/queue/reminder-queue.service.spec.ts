@@ -25,6 +25,17 @@ function buildService(configOverrides: Record<string, unknown> = {}) {
 const MEDICATION_ID = 'med-1';
 const USER_ID = 'user-1';
 
+/** Appointment date/time inputs are local wall-clock values, matching the service. */
+function localAppointmentDateTime(value: Date) {
+  const date = [
+    value.getFullYear(),
+    String(value.getMonth() + 1).padStart(2, '0'),
+    String(value.getDate()).padStart(2, '0'),
+  ].join('-');
+  const time = `${String(value.getHours()).padStart(2, '0')}:${String(value.getMinutes()).padStart(2, '0')}`;
+  return { date, time };
+}
+
 describe('ReminderQueueService', () => {
   describe('scheduleMedicationReminders (FR-10.3)', () => {
     it('upserts one job scheduler per scheduleTime, keyed by a stable id', async () => {
@@ -150,8 +161,7 @@ describe('ReminderQueueService', () => {
         'reminders.appointmentLeadMinutes': 60,
       });
       const slotAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
-      const date = slotAt.toISOString().slice(0, 10);
-      const time = `${String(slotAt.getHours()).padStart(2, '0')}:${String(slotAt.getMinutes()).padStart(2, '0')}`;
+      const { date, time } = localAppointmentDateTime(slotAt);
 
       await service.scheduleAppointmentReminder({
         id: 'appt-1',
@@ -178,8 +188,7 @@ describe('ReminderQueueService', () => {
         'reminders.appointmentLeadMinutes': 60,
       });
       const pastSlot = new Date(Date.now() - 60 * 60 * 1000);
-      const date = pastSlot.toISOString().slice(0, 10);
-      const time = `${String(pastSlot.getHours()).padStart(2, '0')}:${String(pastSlot.getMinutes()).padStart(2, '0')}`;
+      const { date, time } = localAppointmentDateTime(pastSlot);
 
       await service.scheduleAppointmentReminder({
         id: 'appt-2',
@@ -266,8 +275,7 @@ describe('ReminderQueueService', () => {
         'reminders.followUpLeadDays': 3,
       });
       const slotAt = new Date(Date.now() + 60 * 60 * 1000);
-      const date = slotAt.toISOString().slice(0, 10);
-      const time = `${String(slotAt.getHours()).padStart(2, '0')}:${String(slotAt.getMinutes()).padStart(2, '0')}`;
+      const { date, time } = localAppointmentDateTime(slotAt);
 
       await service.scheduleFollowUpReminder({
         id: 'appt-1',
@@ -294,8 +302,7 @@ describe('ReminderQueueService', () => {
         'reminders.followUpLeadDays': 3,
       });
       const pastSlot = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
-      const date = pastSlot.toISOString().slice(0, 10);
-      const time = `${String(pastSlot.getHours()).padStart(2, '0')}:${String(pastSlot.getMinutes()).padStart(2, '0')}`;
+      const { date, time } = localAppointmentDateTime(pastSlot);
 
       await service.scheduleFollowUpReminder({
         id: 'appt-2',
