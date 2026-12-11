@@ -21,9 +21,16 @@ const TEXT_FIELDS = [
   'addressLine',
   'contactLine',
   'registrationLine',
+  'nablNumber',
   'footerNote',
   'accentColor',
 ] as const;
+
+/** The printed line for a NABL accreditation number, or nothing when it isn't set. */
+export function nablLine(nablNumber?: string): string | undefined {
+  const n = nablNumber?.trim();
+  return n ? `NABL accreditation no. ${n}` : undefined;
+}
 
 /** The organisation's own header, footer and logo for the documents it issues. */
 @Injectable()
@@ -119,6 +126,7 @@ export class PartnerLetterheadService {
       addressLine: lh?.addressLine ?? '',
       contactLine: lh?.contactLine ?? '',
       registrationLine: lh?.registrationLine ?? '',
+      nablNumber: lh?.nablNumber ?? '',
       footerNote: lh?.footerNote ?? '',
       accentColor: lh?.accentColor ?? '',
       hasLogo: !!lh?.logoRef,

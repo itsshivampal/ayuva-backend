@@ -33,6 +33,15 @@ export class UpdateLetterheadDto {
   @MaxLength(200)
   registrationLine?: string;
 
+  @ApiPropertyOptional({
+    example: 'MC-2345',
+    description: 'NABL accreditation (certificate) number',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  nablNumber?: string;
+
   @ApiPropertyOptional({ example: 'Open 24x7 · Home collection available' })
   @IsOptional()
   @IsString()

@@ -37,6 +37,7 @@ import type { CaseFile } from '../hospital/partner-case-file.service';
 import type { ConsentDocument } from '../hospital/schemas/case-file.schema';
 import type { LisSampleDocument } from '../hospital/schemas/lis-sample.schema';
 import { ReferralDocument } from '../referrals/schemas/referral.schema';
+import { nablLine } from './partner-letterhead.service';
 import {
   SKETCH_H,
   SKETCH_TEMPLATES,
@@ -1829,7 +1830,8 @@ export class PartnerDocumentsService {
         lh?.tagline?.trim() ||
         lh?.addressLine?.trim() ||
         lh?.contactLine?.trim() ||
-        lh?.registrationLine?.trim()
+        lh?.registrationLine?.trim() ||
+        lh?.nablNumber?.trim()
       );
     if (!custom) {
       // The Ayuva band: prescriptions and lab reports show the address, the rest name the document.
@@ -1846,6 +1848,7 @@ export class PartnerDocumentsService {
         lh?.addressLine?.trim() || this.address(provider),
         lh?.contactLine?.trim() || provider.phone,
         lh?.registrationLine,
+        nablLine(lh?.nablNumber),
       ].filter((x): x is string => !!x?.trim()),
       right: o.right,
       ...(brand?.logo && { logo: brand.logo }),

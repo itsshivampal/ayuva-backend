@@ -7,6 +7,7 @@ import { StorageService } from '../../storage/storage.service';
 import { parseJpeg } from '../../common/pdf/simple-pdf';
 import type { PartnerActor } from '../rbac/partner-perm.guard';
 import { registrationStateOf } from '../staff/registration-status';
+import { nablLine } from '../documents/partner-letterhead.service';
 import { UpdateRxPadDto } from './dto/rx-pad.dto';
 
 const SIGNATURE_MAX_BYTES = 300 * 1024;
@@ -71,6 +72,7 @@ export class PartnerRxPadService {
             lh?.addressLine,
             lh?.contactLine,
             lh?.registrationLine,
+            lh?.nablNumber,
           ].some((x) => !!x?.trim()),
         bandSubtitle:
           [actor.provider.locations?.[0]?.address, actor.provider.phone]
@@ -82,6 +84,7 @@ export class PartnerRxPadService {
           lh?.addressLine?.trim() || actor.provider.locations?.[0]?.address,
           lh?.contactLine?.trim() || actor.provider.phone,
           lh?.registrationLine,
+          nablLine(lh?.nablNumber),
         ].filter((x): x is string => !!x?.trim()),
         accentColor: lh?.accentColor ?? '',
         footerNote: lh?.footerNote ?? '',

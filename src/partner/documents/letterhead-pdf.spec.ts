@@ -49,6 +49,7 @@ describe('letterhead', () => {
           displayName: 'Orange Labs & Diagnostics',
           tagline: 'NABL accredited',
           registrationLine: 'Reg. no. KA/1234',
+          nablNumber: 'MC-2345',
           footerNote: 'Open 24x7',
           accentColor: '#cc5500',
         }),
@@ -57,8 +58,16 @@ describe('letterhead', () => {
     expect(text).toContain('(Orange Labs & Diagnostics)');
     expect(text).toContain('(NABL accredited)');
     expect(text).toContain('(Reg. no. KA/1234)');
+    expect(text).toContain('(NABL accreditation no. MC-2345)');
     expect(text).toContain('(Open 24x7)');
     expect(text).toContain('(12 MG Road)');
+  });
+
+  it('uses the letterhead when only a NABL number is set', () => {
+    const text = docs
+      .letterheadSamplePdf(provider({ nablNumber: ' MC-2345 ' }))
+      .toString('latin1');
+    expect(text).toContain('(NABL accreditation no. MC-2345)');
   });
 
   it('embeds the logo as an image object', () => {

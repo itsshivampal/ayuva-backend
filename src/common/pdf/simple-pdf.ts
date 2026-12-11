@@ -199,7 +199,8 @@ export class PdfBuilder {
     this.raw(
       this.textOp(this.fit(o.title, room, 17, 'bold'), textX, ty, 17, 'bold', accent),
     );
-    for (const line of (o.lines ?? []).filter(Boolean).slice(0, 4)) {
+    // Up to five detail lines: tagline, address, contact, registration, NABL.
+    for (const line of (o.lines ?? []).filter(Boolean).slice(0, 5)) {
       ty -= 12.5;
       this.raw(
         this.textOp(
