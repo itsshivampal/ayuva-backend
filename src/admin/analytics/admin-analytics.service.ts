@@ -310,6 +310,8 @@ export class AdminAnalyticsService {
         todayAppointments: upcomingAppointments,
         completedAppointments: completedAppointments,
         activeProviders: totalProviders,
+        activeHospitals: totalHospitals,
+        activeLabs: totalLabs,
         aiInteractions24h: aiLogsCount,
         bookingConfirmationRate: totalAppointments > 0 
           ? Math.round((completedAppointments / totalAppointments) * 1000) / 10 
