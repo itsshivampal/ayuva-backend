@@ -31,6 +31,8 @@ import {
   OtAvailabilityQueryDto,
   OtCasesQueryDto,
   OtChecklistDto,
+  OtDoctorShiftDto,
+  OtLogConsumableDto,
   OtPostOpDto,
   OtStageDto,
   OtTimeDto,
@@ -99,6 +101,20 @@ export class PartnerOtController {
     @Query() q: OtAvailabilityQueryDto,
   ) {
     return this.ot.availability(a, q);
+  }
+
+  @Post('availability/:memberId')
+  @HttpCode(200)
+  @RequirePerm(Perm.OT_MANAGE)
+  @ApiOperation({
+    summary: "Set a doctor's shift availability (Morning, Afternoon, On-Call) on a date",
+  })
+  setDoctorShift(
+    @PartnerCtx() a: PartnerActor,
+    @Param('memberId') memberId: string,
+    @Body() dto: OtDoctorShiftDto,
+  ) {
+    return this.ot.setDoctorShift(a, memberId, dto);
   }
 
   @Get('cases/:id')
@@ -181,5 +197,27 @@ export class PartnerOtController {
     @Body() dto: OtPostOpDto,
   ) {
     return this.ot.postOp(a, id, dto);
+  }
+
+  @Post('cases/:id/consumables')
+  @HttpCode(200)
+  @RequirePerm(Perm.OT_MANAGE)
+  @ApiOperation({
+    summary: 'Log implants or consumables used from Central Supply onto the case and running bill',
+  })
+  logConsumable(
+    @PartnerCtx() a: PartnerActor,
+    @Param('id') id: string,
+    @Body() dto: OtLogConsumableDto,
+  ) {
+    return this.ot.logConsumable(a, id, dto);
+  }
+
+  @Post('cases/:id/notify-pacu')
+  @HttpCode(200)
+  @RequirePerm(Perm.OT_MANAGE)
+  @ApiOperation({ summary: 'Notify PACU / Recovery bay team that the patient is ready' })
+  notifyPacu(@PartnerCtx() a: PartnerActor, @Param('id') id: string) {
+    return this.ot.notifyPacu(a, id);
   }
 }

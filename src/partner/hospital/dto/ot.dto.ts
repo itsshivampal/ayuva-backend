@@ -8,6 +8,7 @@ import {
   IsInt,
   IsISO8601,
   IsMongoId,
+  IsNumber,
   IsOptional,
   IsString,
   Matches,
@@ -94,6 +95,10 @@ export class BookOtCaseDto {
   @IsOptional()
   @IsMongoId()
   admissionId?: string;
+  @ApiPropertyOptional({ description: 'Linked patient user ID' })
+  @IsOptional()
+  @IsMongoId()
+  patientId?: string;
 
   @ApiProperty({ example: 'Total knee replacement' })
   @Transform(trim)
@@ -178,6 +183,7 @@ export class OtPreOpTicksDto {
   @ApiPropertyOptional() @IsOptional() @IsBoolean() anaesthesiaCheck?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() bloodArranged?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() investigations?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() allergiesReviewed?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() implantsReady?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() antibiotic?: boolean;
 }
@@ -281,4 +287,57 @@ export class OtAvailabilityQueryDto {
   @ApiProperty({ example: '2026-11-05' })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   date: string;
+}
+
+export class OtLogConsumableDto {
+  @ApiProperty() @IsMongoId() itemId: string;
+  @ApiProperty() @IsInt() @Min(1) @Max(10_000) quantity: number;
+  @ApiPropertyOptional() @IsOptional() @IsMongoId() batchId?: string;
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsString({ each: true })
+  serials?: string[];
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(10_000_000)
+  unitPrice?: number;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(300)
+  note?: string;
+}
+
+export const OT_SHIFT_PRESETS = ['morning', 'afternoon', 'on_call'] as const;
+
+export class OtShiftBlockDto {
+  @ApiProperty({ example: '07:00' })
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
+  start: string;
+  @ApiProperty({ example: '14:00' })
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
+  end: string;
+}
+
+export class OtDoctorShiftDto {
+  @ApiProperty({ example: '2026-11-05' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  date: string;
+  @ApiPropertyOptional({ type: [String], enum: OT_SHIFT_PRESETS })
+  @IsOptional()
+  @IsArray()
+  @IsIn(OT_SHIFT_PRESETS, { each: true })
+  shifts?: (typeof OT_SHIFT_PRESETS)[number][];
+  @ApiPropertyOptional({ type: [OtShiftBlockDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => OtShiftBlockDto)
+  blocks?: OtShiftBlockDto[];
 }

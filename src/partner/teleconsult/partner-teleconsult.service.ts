@@ -14,6 +14,13 @@ import {
   AppointmentDocument,
 } from '../../core/appointments/schemas/appointment.schema';
 import { User, UserDocument } from '../../core/users/schemas/user.schema';
+import { AppNotificationsService } from '../../notifications/app-notifications.service';
+import { UserPushService } from '../../notifications/user-push.service';
+import {
+  AdmissionDocument,
+  PartnerAdmission,
+} from '../hospital/schemas/admission.schema';
+import { ErVisit, ErVisitDocument } from '../hospital/schemas/er-visit.schema';
 import { PartnerPatientsService } from '../clinical/partner-patients.service';
 import {
   PartnerPatientIntake,
@@ -32,9 +39,11 @@ const ROOM_TTL_MS = 2 * 60 * 60_000;
 /** A prescription signed this long after a video consultation counts as written on it. */
 export const TELECONSULT_RX_WINDOW_MS = 12 * 60 * 60_000;
 
+export type TeleconsultRole = 'doctor' | 'patient' | 'family';
+
 export interface JoinClaims {
   callId: string;
-  role: 'doctor' | 'patient';
+  role: TeleconsultRole;
   name: string;
 }
 
@@ -89,6 +98,12 @@ export class PartnerTeleconsultService {
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @InjectModel(PartnerPatientIntake.name)
     private readonly intakeModel: Model<PartnerPatientIntakeDocument>,
+    @InjectModel(PartnerAdmission.name)
+    private readonly admissionModel: Model<AdmissionDocument>,
+    @InjectModel(ErVisit.name)
+    private readonly erModel: Model<ErVisitDocument>,
+    private readonly notifications: AppNotificationsService,
+    private readonly push: UserPushService,
     private readonly patients: PartnerPatientsService,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
@@ -148,22 +163,124 @@ export class PartnerTeleconsultService {
         'Video consultation opened (patient consent recorded)',
       );
     }
-    const [user, intake] = await Promise.all([
-      this.userModel.findById(patient._id).select('phone').lean().exec(),
+    const [user, intake, admission, erVisit] = await Promise.all([
+      this.userModel
+        .findById(patient._id)
+        .select('phone managedByProviderId')
+        .lean()
+        .exec(),
       this.intakeModel
         .findOne({ providerId: actor.provider._id, patientId: patient._id })
         .select('phone')
         .lean()
         .exec(),
+      this.admissionModel
+        .findOne({ providerId: actor.provider._id, patientId: patient._id })
+        .sort({ admittedAt: -1 })
+        .select('patientPhone')
+        .lean()
+        .exec(),
+      this.erModel
+        .findOne({ providerId: actor.provider._id, patientId: patient._id })
+        .sort({ arrivedAt: -1 })
+        .select('phone')
+        .lean()
+        .exec(),
     ]);
+    const patientToken = this.sign(call, 'patient', patient.fullName);
+    const first = patient.fullName.split(/\s+/)[0] ?? patient.fullName;
+    const familyToken = this.sign(call, 'family', `${first}'s Family`);
+    const baseUrl = this.config.get<string>('frontend.url') ?? '';
+    const patientLink = `${baseUrl}/call/${patientToken}`;
+    const familyLink = `${baseUrl}/call/${familyToken}`;
+    const ringSent = await this.sendAppRing(
+      actor,
+      call,
+      patient._id.toString(),
+      patientToken,
+      patientLink,
+      !user?.managedByProviderId,
+    );
     return {
       ...this.view(call),
       doctorToken: this.sign(call, 'doctor', actor.member.fullName),
-      patientLink: `${this.config.get<string>('frontend.url') ?? ''}/call/${this.sign(call, 'patient', patient.fullName)}`,
-      // For "Send on WhatsApp": the number the patient gave, if any.
-      patientPhone: user?.phone ?? intake?.phone ?? null,
+      patientLink,
+      familyLink,
+      ringSent,
+      // For "Send on WhatsApp": pulled automatically from User, Intake, Admission, or ER.
+      patientPhone:
+        user?.phone ??
+        intake?.phone ??
+        admission?.patientPhone ??
+        erVisit?.phone ??
+        null,
       iceServers: iceServers(),
     };
+  }
+
+  async ring(actor: PartnerActor, id: string) {
+    const call = await this.own(actor, id);
+    if (call.status === TeleconsultStatus.ENDED || call.expiresAt < new Date())
+      throw new BadRequestException('This consultation has ended');
+    const patientToken = this.sign(call, 'patient', call.patientName);
+    const baseUrl = this.config.get<string>('frontend.url') ?? '';
+    const patientLink = `${baseUrl}/call/${patientToken}`;
+    const user = await this.userModel
+      .findById(call.patientId)
+      .select('managedByProviderId')
+      .lean()
+      .exec();
+    const ringSent = await this.sendAppRing(
+      actor,
+      call,
+      call.patientId.toString(),
+      patientToken,
+      patientLink,
+      !user?.managedByProviderId,
+    );
+    return { ringSent };
+  }
+
+  private async sendAppRing(
+    actor: PartnerActor,
+    call: TeleconsultDocument,
+    patientUserId: string,
+    patientToken: string,
+    patientLink: string,
+    hasAppAccount: boolean,
+  ): Promise<boolean> {
+    if (!hasAppAccount) return false;
+    try {
+      await this.notifications.create(patientUserId, {
+        trigger: 'teleconsult_ring',
+        category: 'appointments',
+        title: 'Incoming Video Consultation',
+        message: `${actor.member.fullName} at ${actor.provider.name} is calling you in the video room.`,
+        lockScreenText: 'Incoming video consultation — tap to join',
+        actionLabel: 'Join Call',
+        actionRoute: `/call/${patientToken}`,
+        actionParams: { callId: call.id, token: patientToken, url: patientLink },
+      });
+      await this.push
+        .send(
+          patientUserId,
+          {
+            title: 'Incoming Video Consultation',
+            body: `${actor.member.fullName} (${actor.provider.name}) is calling you`,
+            data: {
+              type: 'teleconsult_ring',
+              callId: call.id,
+              route: `/call/${patientToken}`,
+              url: patientLink,
+            },
+          },
+          { wake: true },
+        )
+        .catch(() => undefined);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async end(actor: PartnerActor, id: string) {
@@ -179,10 +296,10 @@ export class PartnerTeleconsultService {
     return this.view(await this.own(actor, id));
   }
 
-  /** What the patient's join page shows; the link itself is the credential. */
+  /** What the patient's or family member's join page shows; the link itself is the credential. */
   async publicInfo(token: string) {
     const claims = this.verify(token);
-    if (!claims || claims.role !== 'patient')
+    if (!claims || (claims.role !== 'patient' && claims.role !== 'family'))
       throw new NotFoundException('This link is not valid');
     const call = await this.callModel
       .findById(claims.callId)
@@ -193,6 +310,7 @@ export class PartnerTeleconsultService {
       call.status === TeleconsultStatus.ENDED || call.expiresAt < new Date();
     return {
       status: ended ? TeleconsultStatus.ENDED : call.status,
+      role: claims.role,
       doctorName: call.doctorName,
       organisation:
         (call.providerId as unknown as { name?: string })?.name ?? '',
@@ -259,7 +377,7 @@ export class PartnerTeleconsultService {
 
   private sign(
     call: TeleconsultDocument,
-    role: 'doctor' | 'patient',
+    role: TeleconsultRole,
     name: string,
   ) {
     return this.jwt.sign(

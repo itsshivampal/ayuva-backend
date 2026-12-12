@@ -4,6 +4,7 @@ import { WsUpgradeRouter } from '../live/ws-upgrade-router.service';
 import {
   PartnerTeleconsultService,
   type JoinClaims,
+  type TeleconsultRole,
 } from './partner-teleconsult.service';
 
 export const TELECONSULT_PATH = '/api/v1/teleconsult';
@@ -43,7 +44,10 @@ export class TeleconsultGateway implements OnModuleInit, OnModuleDestroy {
     noServer: true,
     maxPayload: MAX_PAYLOAD_BYTES,
   });
-  private readonly rooms = new Map<string, { doctor?: Seat; patient?: Seat }>();
+  private readonly rooms = new Map<
+    string,
+    Partial<Record<TeleconsultRole, Seat>>
+  >();
   private readonly seats = new Set<Seat>();
   private heartbeat?: NodeJS.Timeout;
   private offEnd?: () => void;
@@ -90,7 +94,7 @@ export class TeleconsultGateway implements OnModuleInit, OnModuleDestroy {
   }
 
   private async onMessage(seat: Seat, data: RawData): Promise<void> {
-    let msg: { t?: unknown; token?: unknown; data?: unknown };
+    let msg: { t?: unknown; token?: unknown; to?: unknown; data?: unknown };
     try {
       msg = JSON.parse(rawText(data)) as typeof msg;
     } catch {
@@ -101,10 +105,34 @@ export class TeleconsultGateway implements OnModuleInit, OnModuleDestroy {
     const claims = seat.claims;
     if (!claims) return;
     const room = this.rooms.get(claims.callId);
-    const other = claims.role === 'doctor' ? room?.patient : room?.doctor;
+    if (!room) return;
     if (msg.t === 'signal') {
-      // Offer / answer / candidate: passed on as they are, to the other person only.
-      if (other) this.send(other, { t: 'signal', data: msg.data });
+      const targetRole =
+        typeof msg.to === 'string' &&
+        (msg.to === 'doctor' || msg.to === 'patient' || msg.to === 'family')
+          ? (msg.to as TeleconsultRole)
+          : undefined;
+      if (targetRole) {
+        const target = room[targetRole];
+        if (target && target !== seat)
+          this.send(target, {
+            t: 'signal',
+            from: claims.role,
+            data: msg.data,
+          });
+      } else {
+        for (const [role, other] of Object.entries(room) as [
+          TeleconsultRole,
+          Seat | undefined,
+        ][]) {
+          if (role !== claims.role && other)
+            this.send(other, {
+              t: 'signal',
+              from: claims.role,
+              data: msg.data,
+            });
+        }
+      }
     } else if (msg.t === 'end' && claims.role === 'doctor') {
       await this.calls.markEnded(claims.callId);
     }
@@ -127,20 +155,33 @@ export class TeleconsultGateway implements OnModuleInit, OnModuleDestroy {
     }
     room[claims.role] = seat;
     this.rooms.set(claims.callId, room);
-    const other = claims.role === 'doctor' ? room.patient : room.doctor;
+    const others = (
+      Object.entries(room) as [TeleconsultRole, Seat | undefined][]
+    )
+      .filter((entry): entry is [TeleconsultRole, Seat] => {
+        const [r, s] = entry;
+        return r !== claims.role && !!s?.claims;
+      })
+      .map(([, s]) => s);
+
     this.send(seat, {
       t: 'joined',
       role: claims.role,
-      peer: other?.claims
-        ? { role: other.claims.role, name: other.claims.name }
+      peers: others.map((s) => ({
+        role: s.claims!.role,
+        name: s.claims!.name,
+      })),
+      peer: others[0]?.claims
+        ? { role: others[0].claims.role, name: others[0].claims.name }
         : null,
     });
-    if (other?.claims)
+    for (const other of others) {
       this.send(other, {
         t: 'peer.joined',
         role: claims.role,
         name: claims.name,
       });
+    }
     if (claims.role === 'patient')
       await this.calls.patientJoined(claims.callId);
   }
@@ -153,15 +194,16 @@ export class TeleconsultGateway implements OnModuleInit, OnModuleDestroy {
     const room = this.rooms.get(claims.callId);
     if (!room || room[claims.role] !== seat) return;
     delete room[claims.role];
-    const other = claims.role === 'doctor' ? room.patient : room.doctor;
-    if (other) this.send(other, { t: 'peer.left', role: claims.role });
-    if (!room.doctor && !room.patient) this.rooms.delete(claims.callId);
+    const remaining = Object.values(room).filter(Boolean) as Seat[];
+    for (const other of remaining)
+      this.send(other, { t: 'peer.left', role: claims.role });
+    if (remaining.length === 0) this.rooms.delete(claims.callId);
   }
 
   private closeRoom(callId: string): void {
     const room = this.rooms.get(callId);
     if (!room) return;
-    for (const seat of [room.doctor, room.patient]) {
+    for (const seat of Object.values(room)) {
       if (!seat) continue;
       this.send(seat, { t: 'ended' });
       seat.ws.close(CALL_CLOSE.ENDED, 'consultation ended');

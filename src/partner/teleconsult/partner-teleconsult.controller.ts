@@ -48,6 +48,15 @@ export class PartnerTeleconsultController {
     return this.calls.get(a, id);
   }
 
+  @Post(':id/ring')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Send an in-app ring / push notification to the patient AYUVA App',
+  })
+  ring(@PartnerCtx() a: PartnerActor, @Param('id') id: string) {
+    return this.calls.ring(a, id);
+  }
+
   @Post(':id/end')
   @HttpCode(200)
   end(@PartnerCtx() a: PartnerActor, @Param('id') id: string) {

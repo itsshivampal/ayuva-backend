@@ -8,8 +8,35 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, QueryFilter, Types } from 'mongoose';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { AuditAction } from '../../audit-log/schemas/audit-log.schema';
+import { LiveBus } from '../../common/live/live-bus.service';
+import { WorkingDay } from '../../core/providers/schemas/provider.schema';
+import {
+  HealthProfile,
+  HealthProfileDocument,
+} from '../../core/health-profile/schemas/health-profile.schema';
+import { PartnerNotifierService } from '../notify/partner-notifier.service';
+import { PartnerTrigger } from '../notify/partner-triggers';
+import {
+  PatientAllergy,
+  PatientAllergyDocument,
+} from '../clinical/schemas/patient-allergy.schema';
+import {
+  LabOrderDocument,
+  PartnerLabOrder,
+} from '../lab/schemas/lab-order.schema';
+import { PartnerChargesService, chargeMoney } from './partner-charges.service';
+import { PartnerStockService } from './partner-stock.service';
+import {
+  PartnerAdmissionCharge,
+  PartnerAdmissionChargeDocument,
+} from './schemas/admission-charge.schema';
+import {
+  StockItem,
+  StockItemDocument,
+  StoreKind,
+} from './schemas/stock-item.schema';
 import { PartnerActor } from '../rbac/partner-perm.guard';
-import { StaffRole } from '../rbac/partner-permissions';
+import { Perm, StaffRole } from '../rbac/partner-permissions';
 import {
   MemberStatus,
   PartnerMember,
@@ -32,6 +59,8 @@ import {
   OtAvailabilityQueryDto,
   OtCasesQueryDto,
   OtChecklistDto,
+  OtDoctorShiftDto,
+  OtLogConsumableDto,
   OtPostOpDto,
   OtStageDto,
   OtTimeDto,
@@ -78,9 +107,26 @@ const PRE_OP_ITEMS = [
   'anaesthesiaCheck',
   'bloodArranged',
   'investigations',
+  'allergiesReviewed',
   'implantsReady',
   'antibiotic',
 ] as const;
+
+const SHIFT_PRESET_BLOCKS: Record<
+  'morning' | 'afternoon' | 'on_call',
+  { start: string; end: string }
+> = {
+  morning: { start: '07:00', end: '14:00' },
+  afternoon: { start: '14:00', end: '21:00' },
+  on_call: { start: '00:00', end: '23:59' },
+};
+
+interface OtCaseExtra {
+  patientId?: string | null;
+  bloodGroup?: string | null;
+  allergies?: string[];
+  imagingOrderId?: string | null;
+}
 
 const hhmm = (d: Date) => {
   const m = wallClock(d).minutes;
@@ -102,6 +148,19 @@ export class PartnerOtService {
     private readonly memberModel: Model<PartnerMemberDocument>,
     @InjectModel(PartnerAdmission.name)
     private readonly admissionModel: Model<AdmissionDocument>,
+    @InjectModel(PartnerAdmissionCharge.name)
+    private readonly chargeModel: Model<PartnerAdmissionChargeDocument>,
+    @InjectModel(StockItem.name)
+    private readonly stockItemModel: Model<StockItemDocument>,
+    @InjectModel(PartnerLabOrder.name)
+    private readonly labOrderModel: Model<LabOrderDocument>,
+    @InjectModel(HealthProfile.name)
+    private readonly profileModel: Model<HealthProfileDocument>,
+    @InjectModel(PatientAllergy.name)
+    private readonly allergyModel: Model<PatientAllergyDocument>,
+    private readonly stock: PartnerStockService,
+    private readonly notifier: PartnerNotifierService,
+    private readonly live: LiveBus,
     private readonly documents: PartnerDocumentsService,
     private readonly audit: AuditLogService,
   ) {}
@@ -190,9 +249,32 @@ export class PartnerOtService {
       .sort({ start: 1 })
       .limit(2000)
       .exec();
+    const admIds = [
+      ...new Set(cases.map((c) => c.admissionId?.toString()).filter(Boolean)),
+    ] as string[];
+    const admissions = admIds.length
+      ? await this.admissionModel
+          .find({ _id: { $in: admIds } })
+          .select('patientId')
+          .lean()
+          .exec()
+      : [];
+    const admPatient = new Map(
+      admissions.flatMap((a) =>
+        a.patientId ? [[a._id.toString(), a.patientId.toString()]] : [],
+      ),
+    );
     return {
       rooms: await this.rooms(actor),
-      cases: cases.map((c) => this.toResponse(c)),
+      cases: cases.map((c) =>
+        this.toResponse(c, {
+          patientId:
+            c.patientId?.toString() ??
+            (c.admissionId
+              ? (admPatient.get(c.admissionId.toString()) ?? null)
+              : null),
+        }),
+      ),
     };
   }
 
@@ -218,7 +300,167 @@ export class PartnerOtService {
   }
 
   async get(actor: PartnerActor, id: string) {
-    return this.toResponse(await this.load(actor, id));
+    const c = await this.load(actor, id);
+    const extra = await this.caseContext(actor, c);
+    return this.toResponse(c, extra);
+  }
+
+  async setDoctorShift(
+    actor: PartnerActor,
+    memberId: string,
+    dto: OtDoctorShiftDto,
+  ) {
+    const member = await this.memberModel
+      .findOne({
+        _id: this.oid(memberId),
+        providerId: actor.provider._id,
+        role: StaffRole.DOCTOR,
+        status: MemberStatus.ACTIVE,
+      })
+      .exec();
+    if (!member) throw new NotFoundException('Doctor not found');
+    const date = dateStart(dto.date);
+    const weekday = wallClock(
+      new Date(date.getTime() + 12 * 60 * MIN),
+    ).weekday as WorkingDay;
+    const rawBlocks = dto.blocks?.length
+      ? dto.blocks
+      : (dto.shifts ?? []).map((s) => SHIFT_PRESET_BLOCKS[s]);
+    const sorted = [...rawBlocks].sort((a, b) => a.start.localeCompare(b.start));
+    for (let i = 0; i < sorted.length; i++) {
+      const b = sorted[i]!;
+      if (b.start >= b.end)
+        throw new BadRequestException('A shift must end after it starts');
+      const prev = sorted[i - 1];
+      if (prev && prev.end > b.start)
+        throw new BadRequestException(
+          `Shifts overlap (${prev.start}–${prev.end} and ${b.start}–${b.end})`,
+        );
+    }
+    const others = (member.dutySchedule ?? []).filter((b) => b.day !== weekday);
+    member.dutySchedule = [
+      ...others,
+      ...sorted.map((b) => ({ day: weekday, start: b.start, end: b.end })),
+    ];
+    await member.save();
+    await this.record(actor, 'PartnerMember', member.id, member.fullName, {
+      change: 'ot_roster_updated',
+      day: weekday,
+      shifts: sorted.length,
+    });
+    return this.availability(actor, { date: dto.date });
+  }
+
+  async logConsumable(
+    actor: PartnerActor,
+    id: string,
+    dto: OtLogConsumableDto,
+  ) {
+    const c = await this.load(actor, id);
+    const item = await this.stockItemModel
+      .findOne({
+        _id: this.oid(dto.itemId),
+        providerId: actor.provider._id,
+        store: StoreKind.CENTRAL,
+      })
+      .exec();
+    if (!item) throw new NotFoundException('Supply item not found');
+    const batch = dto.batchId
+      ? item.batches.find((b) => b._id.toString() === dto.batchId)
+      : item.batches.find((b) => b.quantity > 0);
+    const unitPrice =
+      dto.unitPrice ?? batch?.mrp ?? batch?.unitCost ?? 0;
+    const taxPct = item.taxPct ?? 0;
+    const money = chargeMoney(unitPrice, dto.quantity, taxPct);
+
+    await this.stock.issue(actor, StoreKind.CENTRAL, dto.itemId, {
+      quantity: dto.quantity,
+      ...(dto.batchId && { batchId: dto.batchId }),
+      ...(dto.serials?.length && { serials: dto.serials }),
+      to: { type: 'ot', label: c.roomName },
+      patientName: c.patientName,
+      ...(c.admissionId && { admissionId: c.admissionId.toString() }),
+      note: dto.note || `${c.caseNo} · ${c.procedure}`,
+    });
+
+    let billed = false;
+    if (c.admissionId) {
+      await this.chargeModel.create({
+        providerId: actor.provider._id,
+        admissionId: c.admissionId,
+        ...(c.patientId && { patientId: c.patientId }),
+        name: item.name,
+        category: 'consumable',
+        unit: item.unit,
+        unitPrice,
+        taxPct,
+        quantity: dto.quantity,
+        ...money,
+        givenAt: new Date(),
+        note: `OT ${c.caseNo}${dto.note ? ` · ${dto.note}` : ''}`,
+        addedByMemberId: actor.member._id,
+        addedByName: actor.member.fullName,
+      });
+      billed = true;
+      this.live.publish(actor.provider._id, 'wards');
+    }
+
+    c.consumablesUsed = [
+      ...(c.consumablesUsed ?? []),
+      {
+        itemId: item._id,
+        name: item.name,
+        quantity: dto.quantity,
+        unit: item.unit,
+        unitPrice,
+        taxPct,
+        total: money.total,
+        billed,
+        at: new Date(),
+        byName: actor.member.fullName,
+        note: dto.note || undefined,
+      },
+    ];
+    await c.save();
+    await this.record(actor, 'OtCase', c.id, c.caseNo, {
+      change: 'consumable_logged',
+      item: item.name,
+      quantity: dto.quantity,
+      billed,
+    });
+    return this.get(actor, id);
+  }
+
+  async notifyPacu(actor: PartnerActor, id: string) {
+    const c = await this.load(actor, id);
+    const nurses = await this.memberModel
+      .find({
+        providerId: actor.provider._id,
+        role: { $in: [StaffRole.NURSE, StaffRole.DOCTOR] },
+        status: MemberStatus.ACTIVE,
+        onDuty: true,
+      })
+      .select('_id')
+      .lean()
+      .exec();
+    await this.notifier.emit(actor.provider._id, {
+      trigger: PartnerTrigger.ADMISSION_UPDATE,
+      title: `PACU / Recovery Ready: ${c.caseNo}`,
+      message: `${c.patientName} (${c.procedure}) in ${c.roomName} is ready for PACU / Recovery bay transfer.`,
+      safeMessage: `PACU / Recovery alert for ${c.caseNo} (${c.roomName}).`,
+      route: c.admissionId ? `/partner/wards/${c.admissionId.toString()}` : '/partner/ot',
+      data: { caseId: c.id, caseNo: c.caseNo, roomName: c.roomName },
+      memberIds: nurses.map((n) => n._id.toString()),
+      excludeUserId: actor.userId,
+    });
+    await this.record(actor, 'OtCase', c.id, c.caseNo, {
+      change: 'pacu_notified',
+      room: c.roomName,
+    });
+    return {
+      notified: true,
+      message: `PACU / Recovery team notified for ${c.caseNo}`,
+    };
   }
 
   /** Doctors with their duty roster and theatre bookings on a date. */
@@ -701,6 +943,7 @@ export class PartnerOtService {
       age?: number;
       gender?: string;
       admissionId?: string;
+      patientId?: string;
     },
   ) {
     if (dto.admissionId) {
@@ -714,6 +957,7 @@ export class PartnerOtService {
       return {
         admissionId: adm._id,
         admissionNo: adm.admissionNo,
+        ...(adm.patientId && { patientId: adm.patientId }),
         patientName: dto.patientName || adm.patientName,
         age: dto.age ?? adm.age,
         gender: dto.gender ?? adm.gender,
@@ -723,7 +967,83 @@ export class PartnerOtService {
       throw new BadRequestException(
         "Enter the patient's name or pick their admission",
       );
-    return { patientName: dto.patientName, age: dto.age, gender: dto.gender };
+    return {
+      patientName: dto.patientName,
+      age: dto.age,
+      gender: dto.gender,
+      ...(dto.patientId && { patientId: this.oid(dto.patientId) }),
+    };
+  }
+
+  private async caseContext(
+    actor: PartnerActor,
+    c: OtCaseDocument,
+  ): Promise<OtCaseExtra> {
+    const adm = c.admissionId
+      ? await this.admissionModel
+          .findOne({ _id: c.admissionId, providerId: actor.provider._id })
+          .select('patientId allergies')
+          .lean()
+          .exec()
+      : null;
+    const pid = c.patientId ?? adm?.patientId ?? null;
+    let bloodGroup: string | null = null;
+    const allergies: string[] = [];
+    let imagingOrderId: string | null = null;
+
+    if (adm?.allergies) {
+      for (const s of adm.allergies.split(/[,;]+/)) {
+        const trimmed = s.trim();
+        if (trimmed) allergies.push(trimmed);
+      }
+    }
+    if (pid) {
+      const [profile, recordedAllergies, imagingOrder] = await Promise.all([
+        this.profileModel
+          .findOne({ userId: pid })
+          .select('bloodGroup allergies')
+          .lean()
+          .exec(),
+        this.allergyModel
+          .find({
+            providerId: actor.provider._id,
+            patientId: pid,
+            kind: 'allergy',
+            removedAt: { $exists: false },
+          })
+          .select('substance')
+          .lean()
+          .exec(),
+        this.labOrderModel
+          .findOne({
+            patientId: pid,
+            $or: [
+              { providerId: actor.provider._id },
+              { referringProviderId: actor.provider._id },
+            ],
+            'imaging.0': { $exists: true },
+          })
+          .sort({ createdAt: -1 })
+          .select('_id')
+          .lean()
+          .exec(),
+      ]);
+      bloodGroup = profile?.bloodGroup ?? null;
+      for (const a of profile?.allergies ?? []) {
+        if (a?.trim()) allergies.push(a.trim());
+      }
+      for (const a of recordedAllergies) {
+        if (a.substance?.trim()) allergies.push(a.substance.trim());
+      }
+      imagingOrderId = imagingOrder?._id?.toString() ?? null;
+    }
+
+    return {
+      patientId: pid?.toString() ?? null,
+      bloodGroup,
+      allergies: [...new Set(allergies)],
+      imagingOrderId,
+    };
   }
 
   private async activeRoom(actor: PartnerActor, id: string) {
@@ -758,7 +1078,7 @@ export class PartnerOtService {
     return c;
   }
 
-  private toResponse(c: OtCaseDocument) {
+  private toResponse(c: OtCaseDocument, extra?: OtCaseExtra) {
     const t = c.times ?? {};
     const iso = (d?: Date) => d?.toISOString() ?? null;
     const tickOut = (x?: { at: Date; byName?: string }) =>
@@ -778,6 +1098,10 @@ export class PartnerOtService {
       patientName: c.patientName,
       age: c.age ?? null,
       gender: c.gender ?? null,
+      patientId: extra?.patientId ?? c.patientId?.toString() ?? null,
+      bloodGroup: extra?.bloodGroup ?? null,
+      allergies: extra?.allergies ?? [],
+      imagingOrderId: extra?.imagingOrderId ?? null,
       admissionId: c.admissionId?.toString() ?? null,
       admissionNo: c.admissionNo ?? null,
       procedure: c.procedure,
@@ -838,6 +1162,19 @@ export class PartnerOtService {
             at: iso(c.postOp.at),
           }
         : null,
+      consumablesUsed: (c.consumablesUsed ?? []).map((x) => ({
+        itemId: x.itemId?.toString() ?? null,
+        name: x.name,
+        quantity: x.quantity,
+        unit: x.unit,
+        unitPrice: x.unitPrice,
+        taxPct: x.taxPct,
+        total: x.total,
+        billed: x.billed,
+        at: x.at.toISOString(),
+        byName: x.byName ?? null,
+        note: x.note ?? null,
+      })),
       stageLog: c.stageLog.map((s) => ({
         at: s.at.toISOString(),
         from: s.from,
