@@ -5,6 +5,7 @@ import {
   HttpStatus,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -21,6 +22,10 @@ import {
   ProviderDocument,
 } from '../../core/providers/schemas/provider.schema';
 import { User, UserDocument } from '../../core/users/schemas/user.schema';
+import {
+  PartnerPatientIntake,
+  PartnerPatientIntakeDocument,
+} from '../clinical/schemas/patient-intake.schema';
 import { PartnerActor } from '../rbac/partner-perm.guard';
 import { LabOrderDocument } from './schemas/lab-order.schema';
 import { LabResult, LabResultDocument } from './schemas/lab-result.schema';
@@ -56,6 +61,9 @@ export class PartnerTrendLinksService {
     private readonly providerModel: Model<ProviderDocument>,
     private readonly config: ConfigService,
     private readonly audit: AuditLogService,
+    @Optional()
+    @InjectModel(PartnerPatientIntake.name)
+    private readonly intakeModel?: Model<PartnerPatientIntakeDocument>,
   ) {}
 
   /**
@@ -64,7 +72,7 @@ export class PartnerTrendLinksService {
    * without one the link couldn't be protected, so none is made.
    */
   async create(actor: PartnerActor, order: LabOrderDocument) {
-    if (!(await this.checkFor(order.patientId))) return null;
+    if (!(await this.checkFor(order.patientId, actor.provider._id))) return null;
     await this.linkModel.updateMany(
       { orderId: order._id, revokedAt: { $exists: false } },
       { $set: { revokedAt: new Date() } },
@@ -116,7 +124,7 @@ export class PartnerTrendLinksService {
       .exec();
     return {
       labName: provider?.name ?? 'Your lab',
-      check: (await this.checkFor(link.patientId)) ?? 'phone',
+      check: (await this.checkFor(link.patientId, link.providerId)) ?? 'phone',
       expiresAt: link.expiresAt.toISOString(),
     };
   }
@@ -128,8 +136,12 @@ export class PartnerTrendLinksService {
         `Too many tries — wait ${LOCK_MIN} minutes and try again`,
         HttpStatus.TOO_MANY_REQUESTS,
       );
-    const check = await this.checkFor(link.patientId);
-    const expected = await this.expected(link.patientId, check);
+    const check = await this.checkFor(link.patientId, link.providerId);
+    const expected = await this.expected(
+      link.patientId,
+      check,
+      link.providerId,
+    );
     const given = answer.replace(/\D/g, '');
     if (!expected || given !== expected) {
       link.failedChecks += 1;
@@ -241,20 +253,37 @@ export class PartnerTrendLinksService {
   }
 
   /** How the patient proves it's them: mobile number digits, else birth year; null when neither is on record. */
-  private async checkFor(patientId: Types.ObjectId): Promise<Check | null> {
-    if (await this.expected(patientId, 'phone')) return 'phone';
-    if (await this.expected(patientId, 'birth_year')) return 'birth_year';
+  private async checkFor(
+    patientId: Types.ObjectId,
+    providerId?: Types.ObjectId,
+  ): Promise<Check | null> {
+    if (await this.expected(patientId, 'phone', providerId)) return 'phone';
+    if (await this.expected(patientId, 'birth_year', providerId))
+      return 'birth_year';
     return null;
   }
 
-  private async expected(patientId: Types.ObjectId, check: Check | null) {
+  private async expected(
+    patientId: Types.ObjectId,
+    check: Check | null,
+    providerId?: Types.ObjectId,
+  ) {
     if (check === 'phone') {
       const u = await this.userModel
         .findById(patientId)
         .select('phone')
         .lean()
         .exec();
-      const digits = (u?.phone ?? '').replace(/\D/g, '');
+      let phone = u?.phone ?? '';
+      if (!phone && this.intakeModel) {
+        const intake = await this.intakeModel
+          .findOne(providerId ? { providerId, patientId } : { patientId })
+          .select('phone')
+          .lean()
+          .exec();
+        phone = intake?.phone ?? '';
+      }
+      const digits = phone.replace(/\D/g, '');
       return digits.length >= 6 ? digits.slice(-4) : null;
     }
     if (check === 'birth_year') {

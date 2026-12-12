@@ -571,11 +571,18 @@ export class PartnerChargesService {
       .flatMap((p) => p.parts)
       .filter((x) => x.method === DeskPaymentMethod.INSURANCE)
       .reduce((n, x) => n + x.amount, 0);
-    const approvedInsurance = round2(claim?.amountApproved ?? 0);
-    const unapprovedInsurance =
-      claim && claim.amountApproved !== undefined
-        ? Math.max(0, round2((claim.amountClaimed ?? 0) - claim.amountApproved))
-        : 0;
+    const approvedInsurance = round2(
+      claim?.status === 'settled' && claim.amountSettled !== undefined
+        ? claim.amountSettled
+        : (claim?.amountApproved ?? 0),
+    );
+    const hasDecision =
+      claim &&
+      (claim.amountApproved !== undefined ||
+        (claim.status === 'settled' && claim.amountSettled !== undefined));
+    const unapprovedInsurance = hasDecision
+      ? Math.max(0, round2((claim.amountClaimed ?? 0) - approvedInsurance))
+      : 0;
     const insurerDue = Math.min(
       Math.max(0, balance),
       Math.max(0, round2(approvedInsurance - fromInsurer)),

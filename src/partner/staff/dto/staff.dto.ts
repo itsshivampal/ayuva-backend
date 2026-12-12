@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   Equals,
@@ -23,6 +23,9 @@ import {
 import { WorkingDay } from '../../../core/providers/schemas/provider.schema';
 import { IsStrongPassword } from '../../../common/validators/is-strong-password.decorator';
 import { StaffRole } from '../../rbac/partner-permissions';
+
+const normalizePhoneValue = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.replace(/[\s\-()]/g, '').trim() : value;
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -68,6 +71,7 @@ export class InviteStaffDto {
     example: '+919876543210',
   })
   @IsOptional()
+  @Transform(normalizePhoneValue)
   @Matches(/^\+[1-9]\d{6,14}$/, {
     message: 'phone must be in E.164 format, e.g. +919876543210',
   })
@@ -108,6 +112,7 @@ export class UpdateStaffDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @Transform(normalizePhoneValue)
   @Matches(/^(\+[1-9]\d{6,14})?$/, {
     message: 'phone must be in E.164 format, e.g. +919876543210',
   })
@@ -198,6 +203,7 @@ export class UpdateOwnStaffProfileDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @Transform(normalizePhoneValue)
   @Matches(/^(\+[1-9]\d{6,14})?$/, {
     message: 'phone must be in E.164 format, e.g. +919876543210',
   })

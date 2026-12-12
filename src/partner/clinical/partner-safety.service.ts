@@ -236,10 +236,18 @@ export class PartnerSafetyService {
         .lean()
         .exec(),
     ]);
+    const seenAllergies = new Set<string>();
     const allergies = [
       ...alerts.patientReported,
       ...alerts.recorded.map((r) => r.substance),
-    ];
+    ].filter((raw) => {
+      const clean = raw.trim();
+      if (!clean) return false;
+      const key = clean.toLowerCase();
+      if (seenAllergies.has(key)) return false;
+      seenAllergies.add(key);
+      return true;
+    });
     const labs = buildPanel(points, {
       age: patientAge(profile).age,
       gender: profile?.gender,
